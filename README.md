@@ -73,6 +73,8 @@ HOST=0.0.0.0 PORT=3000 PUBLIC_URL=https://auth.example.com DB_PATH=/data/oneauth
 
 [生产站点](https://oneauth.minapp.xin) 的页脚显示 `package.json` 中的版本和当前部署的 Git 提交。将指针悬停在短提交号上可以看到完整 SHA。
 
+生产管理后台 `/admin` 仅接受服务器回环访问。拥有者可通过 SSH 在服务器本机操作后台，使用 `curl --resolve oneauth.minapp.xin:443:127.0.0.1 https://oneauth.minapp.xin/admin` 核对入口。首次对外启用邮件登录前，请修改默认管理员密码并配置 SMTP。
+
 推送到 `tans/oneauth` 的 `main` 后，GitHub 会调用 `/hooks/oneauth`。服务器在 `/data/hook/oneauth` 校验签名并排队，由 systemd 拉取 GitHub 上最新的 `main`，检查健康接口和页脚后确认部署。新版本启动失败时自动切回上一版。发布目录位于 `/data/oneauth/releases`，生产 SQLite 数据位于 `/data/oneauth/state`。
 
 Git 拉取失败时，部署脚本会通过 GitHub API 确认 `main` 的提交，再下载对应的源码归档。如果下载仍失败，`oneauth-deploy-retry.timer` 每两分钟重试，期间继续运行当前版本。
