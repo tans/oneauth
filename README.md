@@ -20,6 +20,8 @@ npm start
 
 ## 网站接入
 
+给 Agent 的公开接入指南：[llms.txt](llms.txt)，上线后访问 https://oneauth.minapp.xin/llms.txt。实际 MIAO 样板见 [OneAuth adapter](https://github.com/tans/miao/blob/a5f661c8383c74f7e0ff10d748e9573db01a3bbb/publisher/oneauth.mjs)。
+
 1. 跳转：`https://你的认证域名/login?return_to=https%3A%2F%2Fapp.example.com%2Fauth%2Fcallback`。
 2. 用户验证邮箱并确认分享给目标站。已有 OneAuth 会话则无需再输验证码。
 3. 浏览器收到 HTTP 303 后直接 GET 回调地址，例如 `https://app.example.com/auth/callback?token=<JWT>`。原有查询参数保留，只追加一个 `token`；回调地址不能预先带 token 或 # 片段。无需接收 POST，无需预登记；目标站必须 HTTPS（本地 loopback HTTP 例外）。

@@ -19,7 +19,7 @@ test('zero config, verification, signed handoff and persisted audit',async()=>{
  const close=async()=>{await new Promise(resolve=>A.server.close(resolve));A.db.close()};
  try{
   const home=await get('/');const homeText=await home.text();assert.equal(home.status,200);
-  assert.match(homeText,/data-theme="light"/);assert.match(homeText,/href="\/assets\/daisyui\.css"/);assert.match(homeText,/href="\/assets\/oneauth\.css"/);assert.match(homeText,/btn btn-primary/);assert.match(homeText,/v0\.1\.3/);
+  assert.match(homeText,/data-theme="light"/);assert.match(homeText,/href="\/assets\/daisyui\.css"/);assert.match(homeText,/href="\/assets\/oneauth\.css"/);assert.match(homeText,/btn btn-primary/);assert.match(homeText,/v0\.1\.4/);
   assert.match(home.headers.get('content-security-policy'),/style-src 'self'/);assert(!home.headers.get('content-security-policy').includes('unsafe-inline'));
   assert(!homeText.includes('<script'));assert(!homeText.includes('<style'));
   for(const p of ['/assets/daisyui.css','/assets/oneauth.css']){const css=await get(p);assert.equal(css.status,200);assert.match(css.headers.get('content-type'),/^text\/css/);assert((await css.text()).length>1000);}
@@ -28,6 +28,7 @@ test('zero config, verification, signed handoff and persisted audit',async()=>{
   const login=await(await get('/login')).text();assert.match(login,/method="post" action="\/otp"/);assert.match(login,/class="input input-sm" name="email"/);
   const pem=await(await get('/public-key.pem')).text();assert(pem.includes('PUBLIC KEY'));assert(!pem.includes('PRIVATE KEY'));
   assert.equal((await get('/.well-known/jwks.json')).status,200);
+  const guide=await get('/llms.txt');assert.equal(guide.status,200);assert.match(guide.headers.get('content-type'),/^text\/plain/);const guideText=await guide.text();assert.match(guideText,/return_to/);assert.match(guideText,/publisher\/oneauth\.mjs/);assert.doesNotMatch(guideText,/BEGIN PRIVATE KEY/);
   assert.equal((await post('/otp',{email:'tester@example.test'})).status,503);
   assert.equal((await post('/admin/smtp',{host:'x',port:'465',from:'x@example.test'})).status,401);
   const adminForm=await(await get('/admin')).text();assert.match(adminForm,/name="password"/);assert.doesNotMatch(adminForm,/name="setup"/);

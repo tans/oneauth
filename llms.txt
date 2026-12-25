@@ -1,0 +1,40 @@
+# OneAuth
+
+> 轻量统一邮箱身份认证。任意 HTTPS 应用均可接入，不需申请 client_id、client_secret，不是 OAuth/OIDC 实现。One 系列：OneAuth 身份、OnePay 支付；MIAO（未来 OneFile）为首个应用样板，目前名称和地址不变。
+
+## 服务
+- 生产 issuer: https://oneauth.minapp.xin
+- 登录: GET /login?return_to=<完整 URL 编码回调地址>
+- 公钥: GET /public-key.pem (Ed25519 SPKI PEM)
+- 公钥集合: GET /.well-known/jwks.json (EdDSA)
+- 示例: https://github.com/tans/miao/blob/a5f661c8383c74f7e0ff10d748e9573db01a3bbb/publisher/oneauth.mjs
+- Node 验签: https://github.com/tans/oneauth/blob/main/verify.mjs
+- 浏览器 UI 验签: https://github.com/tans/oneauth/blob/main/verify-browser.mjs
+
+## 接入：四步
+1. 在应用可信后端创建随机 state（例如 32 字节）、短时保存至会话，并绑定 HttpOnly、SameSite=Lax 的临时 cookie；仅允许站内已知返回页面。
+2. 回调示例 https://app.example.com/auth/oneauth/callback?state=RANDOM。构造跳转：
+   const callback = new URL("/auth/oneauth/callback", APP_ORIGIN);
+   callback.searchParams.set("state", state);
+   const login = new URL("/login", "https://oneauth.minapp.xin");
+   login.searchParams.set("return_to", callback.href);
+   // 浏览器 GET 跳转到 login.href
+   用户在 OneAuth 输入邮箱验证码；已有 OneAuth 会话时复用，不必再次输验证码。用户确认目标后，HTTP 303 直接 GET 返回：
+   https://app.example.com/auth/oneauth/callback?state=RANDOM&token=JWT
+3. 回调必须核对一次性的 state 及浏览器绑定，从可信 issuer 获取公钥；仅用 Ed25519 验签，不信任 token 自带密钥。校验 alg=EdDSA、typ=JWT、iss、aud（精确等于原始完整回调 URL，包含 state 而不含 token）、iat、exp（60秒）。拒绝篡改、过期、错误目标、重复 state；邮箱 claim 是已经验证的身份。签名不是加密。
+   import {verifyIdentity} from "./verify.mjs";
+   const {email} = verifyIdentity(token, {publicKey, issuer:"https://oneauth.minapp.xin", callback:originalCallback});
+4. 在自己数据库中将 (issuer, email) 绑定稳定用户 ID 或空间（不得凭邮箱前缀猜测既有账号）。建立自有 HttpOnly Secure 会话，将浏览器 303 重定向到无 token 的站内地址。OneAuth 只验证身份，不授予业务权限；应用自己决定权限。
+
+## 关键兼容性
+- GET 回调只新增查询参数 token；原有查询参数保留，回调不可预带 token 或 # 片段。应用务必从最初的 state 记录恢复精确 audience，不从任意用户输入猜测。
+- 仅允许 HTTPS 回调；localhost / 127.0.0.1 / ::1 的 HTTP 仅适合本地开发。
+- 公开公钥不是密钥秘密；绝不能请求或泄露认证中心私钥。禁止记录 token 查询参数，回调反代访问日志和分析系统需脱敏或关闭。回调页 Referrer-Policy: no-referrer，并立即清除 token；不要把 JWT 放入 localStorage 或长期会话。
+- 纯静态网站可用 Web Crypto 检查身份并展示 UI；受保护的发布/写入/管理功能必须在可信服务端验签。旧浏览器可能不支持 Ed25519。
+- 第三方应用可任意接入，但每次签发需用户确认目标网站；没有 client registration、OAuth 授权码、refresh token 或统一退出。应用本地退出不等于 OneAuth 全局退出。
+- 现有 MIAO 样板：匿名发布仍可用，邮箱身份分配独立稳定空间，旧作品链接不动。测试使用隔离邮箱/公钥与真实 OneAuth 本地 HTTP 流程；公网 SMTP、生产回调与持久化发布验收应单独完成。
+
+## 供 Agent 验收
+- 验证无登录时能跳转、正确邮箱签发、第二站复用 OneAuth 会话。
+- 验证已登录用户与其他邮箱的应用资源隔离、篡改/错误目标/过期/重复 state 拒绝。
+- 记录实际应用版本、issuer、回调 URL（不带 token/state 私密值）、结果；不在日志、Issue 或聊天中发布 token/私钥/真实验证码。

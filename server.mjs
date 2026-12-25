@@ -110,10 +110,11 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
       if(req.method==='POST'&&req.headers.origin!==issuer)return error(res,'请求来源不匹配',403);
       if(req.method==='GET'){
         if(Object.hasOwn(assets,p))return send(res,200,assets[p],'text/css; charset=utf-8');
+        if(p==='/llms.txt')return send(res,200,readFileSync(new URL('./llms.txt',import.meta.url),'utf8'),'text/plain; charset=utf-8',{'Access-Control-Allow-Origin':'*'});
         if(p==='/public-key.pem')return send(res,200,pem,'text/plain; charset=utf-8',{'Access-Control-Allow-Origin':'*'});
         if(p==='/.well-known/jwks.json')return send(res,200,JSON.stringify({keys:[{...jwk,kid,alg:'EdDSA',use:'sig'}]}),'application/json',{'Access-Control-Allow-Origin':'*'});
         if(p==='/health')return send(res,200,'{"ok":true}','application/json');
-        if(p==='/')return send(res,200,page('一个邮箱，连接多个网站',panel('<p class="hero-text">OneAuth 是独立身份验证中心。</p><a class="btn btn-primary btn-block" href="/login">邮箱登录</a><div class="links"><a class="link link-hover" href="/public-key.pem">公开公钥 PEM</a><a class="link link-hover" href="/.well-known/jwks.json">JWKS</a><a class="link link-hover" href="/admin">管理后台</a></div>')));
+        if(p==='/')return send(res,200,page('一个邮箱，连接多个网站',panel('<p class="hero-text">OneAuth 是独立身份验证中心。</p><a class="btn btn-primary btn-block" href="/login">邮箱登录</a><div class="links"><a class="link link-hover" href="/public-key.pem">公开公钥 PEM</a><a class="link link-hover" href="/.well-known/jwks.json">JWKS</a><a class="link link-hover" href="/llms.txt">Agent 接入</a><a class="link link-hover" href="/admin">管理后台</a></div>')));
         if(p==='/login'){
           const target=safeTarget(url.searchParams.get('return_to')||''),s=session(req,'user');
           if(s)return send(res,200,page('已登录',panel('<div><small>当前邮箱</small><p class="identity">'+esc(s.email)+'</p></div>'+(target?'<div class="confirm-box">将向 <strong>'+esc(new URL(target).host)+'</strong> 分享已验证的邮箱身份。</div>'+formStart('/issue')+hidden('return_to',target)+primary('确认并继续')+'</form>':'<p class="subtle">已建立 OneAuth 会话。</p>')+formStart('/logout')+ghost('退出')+'</form>')));
