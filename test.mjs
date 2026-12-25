@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {runInNewContext} from 'node:vm';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -19,9 +20,13 @@ test('zero config, verification, signed handoff and persisted audit',async()=>{
  const close=async()=>{await new Promise(resolve=>A.server.close(resolve));A.db.close()};
  try{
   const home=await get('/');const homeText=await home.text();assert.equal(home.status,200);
-  assert.match(homeText,/data-theme="light"/);assert.match(homeText,/href="\/assets\/daisyui\.css"/);assert.match(homeText,/href="\/assets\/oneauth\.css"/);assert.match(homeText,/btn btn-primary/);assert.match(homeText,/v0\.1\.4/);
+  assert.match(homeText,/data-theme="light"/);assert.match(homeText,/href="\/assets\/daisyui\.css"/);assert.match(homeText,/href="\/assets\/oneauth\.css"/);assert.match(homeText,/btn btn-primary/);assert.match(homeText,/v0\.1\.5/);
   assert.match(home.headers.get('content-security-policy'),/style-src 'self'/);assert(!home.headers.get('content-security-policy').includes('unsafe-inline'));
   assert(!homeText.includes('<script'));assert(!homeText.includes('<style'));
+  assert.match(homeText,/href="\/login"/);assert.match(homeText,/href="\/llms.txt"/);assert.match(homeText,/href="\/guide"/);
+  assert.doesNotMatch(homeText,/href="\/admin|href="\/public-key|href="\/\.well-known|独立身份验证中心/);
+  const humanGuide=await get('/guide');assert.equal(humanGuide.status,200);const humanGuideText=await humanGuide.text();
+  assert.match(humanGuideText,/第三方接入指南/);assert.match(humanGuideText,/return_to/);assert.match(humanGuideText,/href="\/public-key.pem"/);assert.match(humanGuideText,/href="\/\.well-known\/jwks.json"/);assert.match(humanGuideText,/href="\/llms.txt"/);assert.doesNotMatch(humanGuideText,/href="\/admin|BEGIN PRIVATE KEY/);
   for(const p of ['/assets/daisyui.css','/assets/oneauth.css']){const css=await get(p);assert.equal(css.status,200);assert.match(css.headers.get('content-type'),/^text\/css/);assert((await css.text()).length>1000);}
   const daisy=await(await get('/assets/daisyui.css')).text();assert.match(daisy,/daisyUI 5\.7\.0/);assert.match(daisy,/\.btn-primary\{/);
   const custom=await(await get('/assets/oneauth.css')).text();assert.match(custom,/--color-primary:#176bff/);
@@ -43,7 +48,11 @@ test('zero config, verification, signed handoff and persisted audit',async()=>{
   const dest='https://example.test/callback',dest2='https://another.example.test/callback?from=demo&state=a+b';
   assert.equal((await post('/issue',{return_to:dest})).status,401);
   assert.equal((await post('/otp',{email:'tester@example.test',return_to:dest},null,'https://evil.test')).status,403);
-  assert.equal((await post('/otp',{email:'tester@example.test',return_to:dest})).status,200);
+  const otp=await post('/otp',{email:'tester@example.test',return_to:dest});assert.equal(otp.status,200);const otpText=await otp.text();assert.match(otpText,/id="resend-otp" data-seconds="(?:5[0-9]|60)"/);assert.match(otpText,/src="\/assets\/otp.js"/);
+  assert.match(otp.headers.get('content-security-policy'),/script-src 'self'/);
+  const early=await post('/otp',{email:'tester@example.test',return_to:dest});assert.equal(early.status,429);assert.match(await early.text(),/resend-otp/);assert.equal(sent.length,1);
+  const js=await get('/assets/otp.js');assert.equal(js.status,200);let millis=0,tick;const button={dataset:{seconds:'60'},form:{addEventListener(){}}};runInNewContext(await js.text(),{document:{getElementById:()=>button},performance:{now:()=>millis},setInterval:f=>{tick=f;return 1},clearInterval(){}});
+  assert.equal(button.disabled,true);assert.match(button.textContent,/60/);millis=60000;tick();assert.equal(button.disabled,false);assert.equal(button.textContent,'重新发送验证码');
   const code=sent[0].code;assert.equal(sent[0].e,'tester@example.test');
   assert.equal((await post('/verify',{email:sent[0].e,code:code==='000000'?'111111':'000000',return_to:dest})).status,400);
   const vr=await post('/verify',{email:sent[0].e,code,return_to:dest});assert.equal(vr.status,303);const user=take(vr);
@@ -61,12 +70,16 @@ test('zero config, verification, signed handoff and persisted audit',async()=>{
   const h2=await post('/issue',{return_to:dest2},user);assert.equal(h2.status,303);const next=new URL(h2.headers.get('location'));
   assert.equal(next.searchParams.get('from'),'demo');assert.equal(next.searchParams.get('state'),'a b');const nextToken=next.searchParams.get('token');next.searchParams.delete('token');assert.equal(next.href,dest2);assert.equal(check(nextToken,pem,dest2,base),sent[0].e);
   await assert.rejects(verifyBrowserIdentity(nextToken,{publicKey:pem,issuer:base,callback:dest}));assert.throws(()=>safeTarget('https://example.test/?token=wrong'));
+  assert.equal((await post('/issue',{return_to:'https://example.test/another-callback'},user)).status,303);
+  const history=await(await get('/login',user)).text();assert.match(history,/我的应用/);assert.equal((history.match(/href="https:\/\/example.test\/"/g)||[]).length,1);assert.match(history,/href="https:\/\/another.example.test\/"/);assert.doesNotMatch(history,/token=|another-callback/);
+  assert.match(await(await get('/',user)).text(),/我的应用/);assert.doesNotMatch(await(await get('/')).text(),/example.test/);
+  assert.equal((await post('/otp',{email:'another-user@example.test'})).status,200);const other=take(await post('/verify',{email:'another-user@example.test',code:sent[1].code}));const otherHistory=await(await get('/login',other)).text();assert.match(otherHistory,/暂无记录/);assert.doesNotMatch(otherHistory,/href="https:\/\/example.test\/"/);
   const dash=await(await get('/admin',admin)).text();assert.match(dash,/tester@example.test/);assert.match(dash,/another.example.test/);assert.match(dash,/shell wide/);assert.match(dash,/table table-sm/);assert.match(dash,/action="\/admin\/smtp"/);
   assert(!((await(await get('/admin')).text()).includes('tester@example.test')));
   assert.throws(()=>safeTarget('javascript:alert(1)'));assert.throws(()=>safeTarget('http://example.test'));
   await close();A=createApp({dbPath,announce(){},deliver:async()=>{throw Error('not expected')}});base=await start();
   assert.equal((await post('/admin/login',{password:'123456'})).status,303);
   assert.equal((await post('/admin/login',{password:'000000'})).status,403);
-  assert.equal(await(await get('/public-key.pem')).text(),pem);assert.equal(A.db.prepare('SELECT count(*) n FROM users').get().n,1);assert.equal(A.db.prepare("SELECT count(*) n FROM audit WHERE kind='issued'").get().n,2);
+  assert.equal(await(await get('/public-key.pem')).text(),pem);assert.equal(A.db.prepare('SELECT count(*) n FROM users').get().n,2);assert.equal(A.db.prepare("SELECT count(*) n FROM audit WHERE kind='issued'").get().n,3);
  }finally{await close();rmSync(dir,{recursive:true,force:true})}
 });

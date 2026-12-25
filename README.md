@@ -20,6 +20,8 @@ npm start
 
 ## 网站接入
 
+给开发者的网页接入指南：部署后访问 https://oneauth.minapp.xin/guide。
+
 给 Agent 的公开接入指南：[llms.txt](llms.txt)，上线后访问 https://oneauth.minapp.xin/llms.txt。实际 MIAO 样板见 [OneAuth adapter](https://github.com/tans/miao/blob/a5f661c8383c74f7e0ff10d748e9573db01a3bbb/publisher/oneauth.mjs)。
 
 1. 跳转：`https://你的认证域名/login?return_to=https%3A%2F%2Fapp.example.com%2Fauth%2Fcallback`。

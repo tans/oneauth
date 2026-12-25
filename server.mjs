@@ -39,8 +39,23 @@ const formStart=(action,cls='stack')=>'<form class="'+cls+'" method="post" actio
 const field=(title,attrs,cls='')=>'<label class="field '+cls+'">'+title+'<input class="input input-sm" '+attrs+'></label>';
 const primary=title=>'<button class="btn btn-primary btn-block" type="submit">'+title+'</button>';
 const ghost=title=>'<button class="btn btn-ghost btn-block btn-sm" type="submit">'+title+'</button>';
-function page(title,body,{wide=false,kicker='统一身份'}={}){
-  return '<!doctype html><html lang="zh-CN" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+esc(title)+' · OneAuth</title><link rel="stylesheet" href="/assets/daisyui.css"><link rel="stylesheet" href="/assets/oneauth.css"></head><body><header class="header"><div class="header-inner"><a class="brand" href="/"><span class="brand-icon" aria-hidden="true"></span>OneAuth</a><nav class="nav" aria-label="站点导航"><a class="btn btn-ghost btn-sm" href="/login">登录</a><a class="btn btn-ghost btn-sm" href="/admin">管理</a></nav></div></header><main class="shell'+(wide?' wide':'')+'"><div class="page-heading"><small class="kicker">'+esc(kicker)+'</small><h1>'+esc(title)+'</h1></div><div class="stack">'+body+'</div>'+footer+'</main></body></html>';
+function page(title,body,{wide=false,guide=false,kicker='统一身份'}={}){
+  return '<!doctype html><html lang="zh-CN" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+esc(title)+' · OneAuth</title><link rel="stylesheet" href="/assets/daisyui.css"><link rel="stylesheet" href="/assets/oneauth.css"></head><body><header class="header"><div class="header-inner"><a class="brand" href="/"><span class="brand-icon" aria-hidden="true"></span>OneAuth</a></div></header><main class="shell'+(wide?' wide':guide?' guide':'')+'"><div class="page-heading">'+(kicker?'<small class="kicker">'+esc(kicker)+'</small>':'')+'<h1>'+esc(title)+'</h1></div><div class="stack">'+body+'</div>'+footer+'</main></body></html>';
+}
+function integrationGuide(){
+  const code=value=>'<pre><code>'+esc(value)+'</code></pre>';
+  const step=(n,title,body)=>panel('<h2><span class="step-number">'+n+'</span> '+title+'</h2>'+body);
+  const issuer='https://oneauth.minapp.xin';
+  const begin='const callback = new URL("/auth/callback", APP_ORIGIN);\ncallback.searchParams.set("state", state);\nconst login = new URL("/login", "'+issuer+'");\nlogin.searchParams.set("return_to", callback.href);\n// 在浏览器跳转至 login.href';
+  const verifyExample='import { verifyIdentity } from "./verify.mjs";\nconst publicKey = await (await fetch("'+issuer+'/public-key.pem")).text();\nconst { email } = verifyIdentity(token, {\n  publicKey, issuer: "'+issuer+'",\n  callback: originalCallback\n});';
+  return page('第三方接入指南',
+    '<p class="subtle">为你的网站提供统一邮箱登录，无需注册应用或配置 Client ID / Secret。</p>'+
+    step('01','发起登录','<p>在应用内生成随机 state，短时保存并绑定浏览器会话。将包含 state 的 HTTPS 回调地址作为 <code>return_to</code>，编码后跳转。</p>'+code(begin))+
+    step('02','接收回调','<p>用户完成登录并确认目标网站后，OneAuth 通过 GET 跳回你的应用，保留原有查询参数并追加 <code>token</code>。已有 OneAuth 会话可免重复邮箱验证码。</p>'+code('https://app.example.com/auth/callback?state=STATE&token=JWT'))+
+    step('03','验证身份','<p>回调核对并消费 state，从可信 OneAuth 源获取公钥，使用 Ed25519 验签；同时检查 <code>iss</code>、<code>aud</code>（原始完整回调 URL，含 state、不含 token）、<code>iat</code>、<code>exp</code>（60 秒）。下面是服务端 Node.js 示例：</p>'+code(verifyExample)+'<p class="subtle">实际代码见 <a href="https://github.com/tans/oneauth/blob/main/verify.mjs" rel="noreferrer">verify.mjs</a>。纯静态网页可使用 <a href="https://github.com/tans/oneauth/blob/main/verify-browser.mjs" rel="noreferrer">浏览器示例</a> 验签用于界面展示，不用于保护业务数据。</p>')+
+    step('04','建立自己的登录状态','<p>应用依据已验证的邮箱建立独立用户身份、业务权限和安全会话，随即重定向到不含 token 的页面。禁止把 token 写入日志、长期存储或第三方分析；回调页设置 no-referrer。OneAuth 只证明邮箱身份，不决定应用权限。</p>')+
+    panel('<h2>接入资源</h2><div class="resource-links"><a href="/public-key.pem">公钥 PEM</a><a href="/.well-known/jwks.json">JWKS</a><a href="/llms.txt">Agent 接入（llms.txt）</a><a href="https://github.com/tans/miao/blob/main/publisher/oneauth.mjs" rel="noreferrer">实际接入示例</a></div>'),
+    {guide:true,kicker:''});
 }
 const hidden=(name,value)=>'<input type="hidden" name="'+esc(name)+'" value="'+esc(value)+'">';
 function send(res,status,body,type='text/html; charset=utf-8',additional={}){
@@ -65,6 +80,7 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
   CREATE TABLE IF NOT EXISTS otp(email TEXT PRIMARY KEY,digest TEXT NOT NULL,expires INTEGER NOT NULL,created INTEGER NOT NULL,tries INTEGER DEFAULT 0);
   CREATE TABLE IF NOT EXISTS sessions(digest TEXT PRIMARY KEY,email TEXT NOT NULL,role TEXT NOT NULL,expires INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, email TEXT NOT NULL, kind TEXT NOT NULL,target TEXT NOT NULL,at INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS audit_email_kind_target ON audit(email,kind,target);
   CREATE TABLE IF NOT EXISTS rate(bucket TEXT PRIMARY KEY, start INTEGER NOT NULL,count INTEGER NOT NULL);`);
   const get=k=>db.prepare('SELECT v FROM config WHERE k=?').get(k)?.v;
   const set=(k,v)=>db.prepare('INSERT INTO config VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v').run(k,v);
@@ -87,6 +103,26 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
   const otpDigest=(email,code)=>createHmac('sha256',get('otp_key')).update(email+'\0'+code).digest('hex');
   const loginURL=target=>'/login?return_to='+encodeURIComponent(target);
   const error=(res,msg,status=400)=>send(res,status,page('无法完成',panel('<div class="alert alert-error alert-soft native-alert" role="alert">'+esc(msg)+'</div><a class="btn btn-ghost btn-block" href="/">返回首页</a>')));
+  const publicLinks='<div class="links home-links"><a class="link link-hover" href="/llms.txt">Agent 接入</a><a class="link link-hover" href="/guide">第三方接入指南</a></div>';
+  function historyView(user){
+    const rows=db.prepare("SELECT target,MAX(at) last_used,MAX(id) last_id FROM audit WHERE email=? AND kind='issued' AND target<>'' GROUP BY target ORDER BY last_id DESC LIMIT 100").all(user.email);
+    const links=[];
+    for(const row of rows){
+      try{
+        const address=new URL(safeTarget(row.target));
+        if(address.origin!==row.target)continue;
+        const time=new Date(row.last_used*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
+        links.push('<li><a href="'+esc(address.origin+'/')+'" rel="noreferrer"><span class="app-domain">'+esc(address.host)+'</span><small>'+esc(time)+'</small><span aria-hidden="true">↗</span></a></li>');
+      }catch{/* Ignore malformed historical data. */}
+    }
+    return page('我的应用',panel('<p class="identity">'+esc(user.email)+'</p><h2>最近授权的应用</h2>'+
+      (links.length?'<ul class="app-history">'+links.join('')+'</ul>':'<p class="subtle">暂无记录</p>')+formStart('/logout')+ghost('退出')+'</form>'+publicLinks),{kicker:''});
+  }
+  const otpPage=(e,t,seconds,status=200,notice='')=>page('输入验证码',panel(
+    '<p class="subtle">'+(notice?esc(notice):'验证码已发送至 <strong class="identity">'+esc(e)+'</strong>，5 分钟有效。')+'</p>'+
+    formStart('/verify')+hidden('email',e)+hidden('return_to',t)+field('验证码','name="code" required pattern="[0-9]{6}" inputmode="numeric" autocomplete="one-time-code"')+primary('登录')+'</form>'+
+    formStart('/otp')+hidden('email',e)+hidden('return_to',t)+'<button id="resend-otp" data-seconds="'+Math.max(0,Math.min(60,seconds))+'" class="btn btn-ghost btn-block btn-sm" type="submit">重新发送验证码</button></form><script src="/assets/otp.js" defer></script>'));
+  const sendOtpPage=(res,e,t,seconds,status=200,notice='')=>send(res,status,otpPage(e,t,seconds,status,notice),'text/html; charset=utf-8',{'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"});
   const adminView=()=>{
     const users=db.prepare('SELECT * FROM users ORDER BY last_login DESC LIMIT 200').all();
     const logs=db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT 200').all();
@@ -115,13 +151,16 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
       if(req.method==='POST'&&req.headers.origin!==issuer)return error(res,'请求来源不匹配',403);
       if(req.method==='GET'){
         if(Object.hasOwn(assets,p))return send(res,200,assets[p],'text/css; charset=utf-8');
+        if(p==='/assets/otp.js')return send(res,200,readFileSync(new URL('./public/otp.js',import.meta.url),'utf8'),'text/javascript; charset=utf-8');
         if(p==='/llms.txt')return send(res,200,readFileSync(new URL('./llms.txt',import.meta.url),'utf8'),'text/plain; charset=utf-8',{'Access-Control-Allow-Origin':'*'});
         if(p==='/public-key.pem')return send(res,200,pem,'text/plain; charset=utf-8',{'Access-Control-Allow-Origin':'*'});
         if(p==='/.well-known/jwks.json')return send(res,200,JSON.stringify({keys:[{...jwk,kid,alg:'EdDSA',use:'sig'}]}),'application/json',{'Access-Control-Allow-Origin':'*'});
         if(p==='/health')return send(res,200,'{"ok":true}','application/json');
-        if(p==='/')return send(res,200,page('一个邮箱，连接多个网站',panel('<p class="hero-text">OneAuth 是独立身份验证中心。</p><a class="btn btn-primary btn-block" href="/login">邮箱登录</a><div class="links"><a class="link link-hover" href="/public-key.pem">公开公钥 PEM</a><a class="link link-hover" href="/.well-known/jwks.json">JWKS</a><a class="link link-hover" href="/llms.txt">Agent 接入</a><a class="link link-hover" href="/admin">管理后台</a></div>')));
+        if(p==='/'){const user=session(req,'user');return send(res,200,user?historyView(user):page('统一登录',panel('<a class="btn btn-primary btn-block" href="/login">邮箱登录</a>'+publicLinks),{kicker:''}));}
+        if(p==='/guide')return send(res,200,integrationGuide());
         if(p==='/login'){
           const target=safeTarget(url.searchParams.get('return_to')||''),s=session(req,'user');
+          if(s&&!target)return send(res,200,historyView(s));
           if(s)return send(res,200,page('已登录',panel('<div><small>当前邮箱</small><p class="identity">'+esc(s.email)+'</p></div>'+(target?'<div class="confirm-box">将向 <strong>'+esc(new URL(target).host)+'</strong> 分享已验证的邮箱身份。</div>'+formStart('/issue')+hidden('return_to',target)+primary('确认并继续')+'</form>':'<p class="subtle">已建立 OneAuth 会话。</p>')+formStart('/logout')+ghost('退出')+'</form>')));
           return send(res,200,page('邮箱登录',panel(formStart('/otp')+hidden('return_to',target)+field('邮箱','name="email" type="email" required autocomplete="email"')+primary('发送验证码')+'</form>')));
         }
@@ -136,12 +175,12 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
       if(p==='/otp'){
         const e=email(),t=target();if(!emailOK(e))return error(res,'邮箱格式错误');
         const cfg=JSON.parse(get('smtp')||'{}');if(!cfg.host)return error(res,'管理员尚未配置邮件服务',503);
+        const prior=db.prepare('SELECT created FROM otp WHERE email=?').get(e);if(prior&&prior.created+60>now())return sendOtpPage(res,e,t,prior.created+60-now(),429,'请等待倒计时结束后重发。');
         if(!rate('otp-ip:'+req.socket.remoteAddress,30,3600)||!rate('otp-email:'+e,4,600))return error(res,'发送过于频繁，请稍后再试',429);
-        const prior=db.prepare('SELECT created FROM otp WHERE email=?').get(e);if(prior&&prior.created+60>now())return error(res,'请等待一分钟再发送',429);
-        const code=String(randomInt(100000,1000000)),digest=otpDigest(e,code);
-        db.prepare('INSERT INTO otp(email,digest,expires,created,tries) VALUES(?,?,?,?,0) ON CONFLICT(email) DO UPDATE SET digest=excluded.digest,expires=excluded.expires,created=excluded.created,tries=0').run(e,digest,now()+300,now());
+        const code=String(randomInt(100000,1000000)),digest=otpDigest(e,code),created=now();
+        db.prepare('INSERT INTO otp(email,digest,expires,created,tries) VALUES(?,?,?,?,0) ON CONFLICT(email) DO UPDATE SET digest=excluded.digest,expires=excluded.expires,created=excluded.created,tries=0').run(e,digest,created+300,created);
         try{await deliver(cfg,e,code)}catch{db.prepare('DELETE FROM otp WHERE email=? AND digest=?').run(e,digest);return error(res,'邮件发送失败，请联系管理员',502)}
-        return send(res,200,page('输入验证码',panel('<p class="subtle">验证码已发送至 <strong class="identity">'+esc(e)+'</strong>，5 分钟有效。</p>'+formStart('/verify')+hidden('email',e)+hidden('return_to',t)+field('验证码','name="code" required pattern="[0-9]{6}" inputmode="numeric" autocomplete="one-time-code"')+primary('登录')+'</form>')));
+        return sendOtpPage(res,e,t,created+60-now());
       }
       if(p==='/verify'){
         const e=email(),t=target(),code=f.get('code')||'';
