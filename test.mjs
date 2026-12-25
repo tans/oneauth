@@ -19,7 +19,7 @@ test('zero config, verification, signed handoff and persisted audit',async()=>{
  const close=async()=>{await new Promise(resolve=>A.server.close(resolve));A.db.close()};
  try{
   const home=await get('/');const homeText=await home.text();assert.equal(home.status,200);
-  assert.match(homeText,/data-theme="light"/);assert.match(homeText,/href="\/assets\/daisyui\.css"/);assert.match(homeText,/href="\/assets\/oneauth\.css"/);assert.match(homeText,/btn btn-primary/);assert.match(homeText,/v0\.1\.2/);
+  assert.match(homeText,/data-theme="light"/);assert.match(homeText,/href="\/assets\/daisyui\.css"/);assert.match(homeText,/href="\/assets\/oneauth\.css"/);assert.match(homeText,/btn btn-primary/);assert.match(homeText,/v0\.1\.3/);
   assert.match(home.headers.get('content-security-policy'),/style-src 'self'/);assert(!home.headers.get('content-security-policy').includes('unsafe-inline'));
   assert(!homeText.includes('<script'));assert(!homeText.includes('<style'));
   for(const p of ['/assets/daisyui.css','/assets/oneauth.css']){const css=await get(p);assert.equal(css.status,200);assert.match(css.headers.get('content-type'),/^text\/css/);assert((await css.text()).length>1000);}
@@ -30,7 +30,14 @@ test('zero config, verification, signed handoff and persisted audit',async()=>{
   assert.equal((await get('/.well-known/jwks.json')).status,200);
   assert.equal((await post('/otp',{email:'tester@example.test'})).status,503);
   assert.equal((await post('/admin/smtp',{host:'x',port:'465',from:'x@example.test'})).status,401);
-  const adminRes=await post('/admin/login',{setup:A.setupToken,password:'test password 12345'});assert.equal(adminRes.status,303);const admin=take(adminRes);
+  const adminForm=await(await get('/admin')).text();assert.match(adminForm,/name="password"/);assert.doesNotMatch(adminForm,/name="setup"/);
+  assert.equal((await post('/admin/password',{password:'123456'})).status,401);
+  const adminRes=await post('/admin/login',{password:'000000'});assert.equal(adminRes.status,303);const oldAdmin=take(adminRes);
+  assert.equal((await post('/admin/password',{password:'abc'},oldAdmin)).status,400);
+  const change=await post('/admin/password',{password:'123456'},oldAdmin);assert.equal(change.status,303);const admin=take(change);
+  assert.equal((await post('/admin/login',{password:'000000'})).status,403);
+  assert.equal((await post('/admin/smtp',{host:'x',port:'465',from:'x@example.test'},oldAdmin)).status,401);
+  assert.equal((await post('/admin/login',{password:'123456'})).status,303);
   assert.equal((await post('/admin/smtp',{host:'mail.example.test',port:'465',from:'auth@example.test'},admin)).status,303);
   const dest='https://example.test/callback',dest2='https://another.example.test/callback?from=demo&state=a+b';
   assert.equal((await post('/issue',{return_to:dest})).status,401);
@@ -57,6 +64,8 @@ test('zero config, verification, signed handoff and persisted audit',async()=>{
   assert(!((await(await get('/admin')).text()).includes('tester@example.test')));
   assert.throws(()=>safeTarget('javascript:alert(1)'));assert.throws(()=>safeTarget('http://example.test'));
   await close();A=createApp({dbPath,announce(){},deliver:async()=>{throw Error('not expected')}});base=await start();
+  assert.equal((await post('/admin/login',{password:'123456'})).status,303);
+  assert.equal((await post('/admin/login',{password:'000000'})).status,403);
   assert.equal(await(await get('/public-key.pem')).text(),pem);assert.equal(A.db.prepare('SELECT count(*) n FROM users').get().n,1);assert.equal(A.db.prepare("SELECT count(*) n FROM audit WHERE kind='issued'").get().n,2);
  }finally{await close();rmSync(dir,{recursive:true,force:true})}
 });

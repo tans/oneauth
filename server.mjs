@@ -49,7 +49,7 @@ async function form(req){if(!req.headers['content-type']?.startsWith('applicatio
 const cookie=(name,value,secure,age)=>name+'='+value+'; HttpOnly; SameSite=Lax; Path=/; Max-Age='+age+(secure?'; Secure':'');
 function readCookie(req,name){return (req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(name+'='))?.slice(name.length+1)||''}
 
-export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sendMail,announce=console.log}={}){
+export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sendMail,initialAdminPassword=process.env.ONEAUTH_ADMIN_PASSWORD||''}={}){
   if(publicUrl){const u=new URL(publicUrl);if(u.origin!==publicUrl||!(u.protocol==='https:'||(u.protocol==='http:'&&loopback(u.hostname))))throw Error('PUBLIC_URL must be an HTTPS origin or loopback HTTP origin');}
   if(dbPath!==':memory:'){mkdirSync(path.dirname(dbPath),{recursive:true,mode:0o700});}
   const db=new DatabaseSync(dbPath);
@@ -65,8 +65,13 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
   const set=(k,v)=>db.prepare('INSERT INTO config VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v').run(k,v);
   if(!get('private_key')){const {privateKey,publicKey}=generateKeyPairSync('ed25519');set('private_key',privateKey.export({format:'pem',type:'pkcs8'}));set('public_key',publicKey.export({format:'pem',type:'spki'}));}
   if(!get('otp_key'))set('otp_key',rand());
-  let setupToken='';
-  if(!get('admin_password')){setupToken=rand();set('setup_hash',hash(setupToken));announce('OneAuth 本次启动管理员初始化口令（仅本机控制台）：'+setupToken);}
+  const passwordHash=password=>{const salt=rand();return salt+':'+scryptSync(password,salt,32).toString('hex');};
+  if(!get('admin_password')){
+    const initial=initialAdminPassword||'000000';
+    if(!/^\d{6}$/.test(initial))throw Error('首次管理员密码须为六位数字');
+    set('admin_password',passwordHash(initial));
+  }
+  db.prepare("DELETE FROM config WHERE k='setup_hash'").run();
   const key=createPrivateKey(get('private_key')),pub=createPublicKey(key),jwk=pub.export({format:'jwk'}),kid=hash(pub.export({format:'der',type:'spki'})).slice(0,24);
   const pem=pub.export({format:'pem',type:'spki'});
   function mint(email,target,issuer){const issued=now();const data=b64({alg:'EdDSA',typ:'JWT',kid})+'.'+b64({iss:issuer,aud:target,email,iat:issued,exp:issued+60});return data+'.'+sign(null,Buffer.from(data),key).toString('base64url');}
@@ -95,7 +100,7 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
       '</div>'+primary('保存发信配置')+'</form>');
     const people=table('用户',['邮箱','最近登录'],users.map(u=>'<tr><td>'+esc(u.email)+'</td><td>'+time(u.last_login)+'</td></tr>').join(''));
     const auditTable=table('最近登录及签发',['邮箱','事件','目标','时间'],logs.map(l=>'<tr><td>'+esc(l.email)+'</td><td><span class="badge badge-sm badge-ghost">'+esc(l.kind)+'</span></td><td>'+esc(l.target)+'</td><td>'+time(l.at)+'</td></tr>').join(''));
-    return page('管理后台',metrics+'<div class="admin-grid">'+smtp+people+'</div>'+auditTable+formStart('/admin/logout')+ghost('退出管理后台')+'</form>',{wide:true,kicker:'服务管理'});
+    return page('管理后台',metrics+'<div class="admin-grid">'+smtp+people+'</div>'+auditTable+panel('<h2>修改管理员密码</h2>'+formStart('/admin/password')+field('新密码（六位数字）','name="password" type="password" pattern="[0-9]{6}" minlength="6" maxlength="6" inputmode="numeric" required autocomplete="new-password"')+primary('保存密码')+'</form>')+formStart('/admin/logout')+ghost('退出管理后台')+'</form>',{wide:true,kicker:'服务管理'});
   };
   const server=http.createServer(async(req,res)=>{
     try {
@@ -116,7 +121,7 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
         }
         if(p==='/admin'){
           if(session(req,'admin'))return send(res,200,adminView());
-          return send(res,200,page(get('admin_password')?'管理员登录':'初始化管理员',panel(formStart('/admin/login')+(!get('admin_password')?field('控制台初始化口令','name="setup" type="password" required'):'')+field('管理员密码','name="password" type="password" required minlength="12" autocomplete="current-password"')+primary('继续')+'</form>'),{kicker:'服务管理'}));
+          return send(res,200,page('管理员登录',panel(formStart('/admin/login')+field('管理员密码','name="password" type="password" required maxlength="256" autocomplete="current-password"')+primary('登录')+'</form>'),{kicker:'服务管理'}));
         }
         return error(res,'页面不存在',404);
       }
@@ -156,10 +161,15 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
       }
       if(p==='/admin/login'){
         if(!rate('admin:'+req.socket.remoteAddress,10,600))return error(res,'尝试次数过多',429);
-        const password=f.get('password')||'';if(password.length<12||password.length>256)return error(res,'密码须为 12 至 256 字符');
-        let stored=get('admin_password');
-        if(!stored){if(!equal(get('setup_hash'),hash(f.get('setup')||'')))return error(res,'初始化口令错误',403);const salt=rand();stored=salt+':'+scryptSync(password,salt,32).toString('hex');set('admin_password',stored);set('setup_hash','');}
+        const password=f.get('password')||'';if(!password||password.length>256)return error(res,'请输入管理员密码');
+        const stored=get('admin_password');
         const [salt,digest]=stored.split(':');if(!equal(digest,scryptSync(password,salt,32).toString('hex')))return error(res,'登录失败',403);
+        return redirect(res,'/admin',{'Set-Cookie':cookie('oa_admin',createSession('admin','admin'),secure,43200)});
+      }
+      if(p==='/admin/password'){
+        if(!session(req,'admin'))return error(res,'请先登录管理后台',401);
+        const password=f.get('password')||'';if(!/^\d{6}$/.test(password))return error(res,'密码须为六位数字');
+        set('admin_password',passwordHash(password));db.prepare("DELETE FROM sessions WHERE role='admin'").run();
         return redirect(res,'/admin',{'Set-Cookie':cookie('oa_admin',createSession('admin','admin'),secure,43200)});
       }
       if(p==='/admin/smtp'){
@@ -171,7 +181,7 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
       return error(res,'页面不存在',404);
     } catch(e){return error(res,'请求无法处理',400)}
   });
-  return {server,db,setupToken};
+  return {server,db};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const host=process.env.HOST||'127.0.0.1',publicUrl=process.env.PUBLIC_URL||'';
