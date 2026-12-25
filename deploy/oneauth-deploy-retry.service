@@ -1,0 +1,7 @@
+[Unit]
+Description=Retry an interrupted OneAuth source download
+ConditionPathExists=/data/oneauth/retry-fetch
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --no-block start oneauth-deploy.service

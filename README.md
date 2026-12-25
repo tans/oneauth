@@ -69,6 +69,8 @@ HOST=0.0.0.0 PORT=3000 PUBLIC_URL=https://auth.example.com DB_PATH=/data/oneauth
 
 推送到 `tans/oneauth` 的 `main` 后，GitHub 会调用 `/hooks/oneauth`。服务器在 `/data/hook/oneauth` 校验签名并排队，由 systemd 拉取 GitHub 上最新的 `main`，检查健康接口和页脚后确认部署。新版本启动失败时自动切回上一版。发布目录位于 `/data/oneauth/releases`，生产 SQLite 数据位于 `/data/oneauth/state`。
 
+Git 拉取失败时，部署脚本会通过 GitHub API 确认 `main` 的提交，再下载对应的源码归档。如果下载仍失败，`oneauth-deploy-retry.timer` 每两分钟重试，期间继续运行当前版本。
+
 服务器上可用以下命令查看发布结果或重试。
 
 ```sh
