@@ -43,7 +43,12 @@ function page(title,body,{wide=false,kicker='统一身份'}={}){
   return '<!doctype html><html lang="zh-CN" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+esc(title)+' · OneAuth</title><link rel="stylesheet" href="/assets/daisyui.css"><link rel="stylesheet" href="/assets/oneauth.css"></head><body><header class="header"><div class="header-inner"><a class="brand" href="/"><span class="brand-icon" aria-hidden="true"></span>OneAuth</a><nav class="nav" aria-label="站点导航"><a class="btn btn-ghost btn-sm" href="/login">登录</a><a class="btn btn-ghost btn-sm" href="/admin">管理</a></nav></div></header><main class="shell'+(wide?' wide':'')+'"><div class="page-heading"><small class="kicker">'+esc(kicker)+'</small><h1>'+esc(title)+'</h1></div><div class="stack">'+body+'</div>'+footer+'</main></body></html>';
 }
 const hidden=(name,value)=>'<input type="hidden" name="'+esc(name)+'" value="'+esc(value)+'">';
-function send(res,status,body,type='text/html; charset=utf-8',additional={}){res.writeHead(status,{'Content-Type':type,'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https: http://localhost:* http://127.0.0.1:* http://[::1]:*",...additional});res.end(body)}
+function send(res,status,body,type='text/html; charset=utf-8',additional={}){
+  // HTML forms need their same-origin Origin header for the POST check below.
+  const referrerPolicy=type.startsWith('text/html')?'same-origin':'no-referrer';
+  res.writeHead(status,{'Content-Type':type,'Cache-Control':'no-store','Referrer-Policy':referrerPolicy,'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https: http://localhost:* http://127.0.0.1:* http://[::1]:*",...additional});
+  res.end(body);
+}
 const redirect=(res,to,headers={})=>send(res,303,'','text/plain',{'Location':to,...headers});
 async function form(req){if(!req.headers['content-type']?.startsWith('application/x-www-form-urlencoded'))throw Error('请求格式不正确');let bytes=0,buf=[];for await(const c of req){bytes+=c.length;if(bytes>16384)throw Error('请求过大');buf.push(c)}return new URLSearchParams(Buffer.concat(buf).toString())}
 const cookie=(name,value,secure,age)=>name+'='+value+'; HttpOnly; SameSite=Lax; Path=/; Max-Age='+age+(secure?'; Secure':'');
