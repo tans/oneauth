@@ -14,6 +14,10 @@ npm start
 
 管理后台配置 SMTP：465（TLS）或 587（STARTTLS）、账号、口令、发件邮箱。支持 AUTH LOGIN，也支持不需要认证的 TLS SMTP 中继。配置真实邮件服务后才能接收验证码；未配置时首页和管理后台仍可运行，发信明确返回不可用，不会伪造已验证身份。接入指南及公钥不需登录。
 
+## UI
+
+紧凑浅色视觉规范见 [design.md](design.md)。DaisyUI 5.7.0 MIT 所需编译组件随应用同源发布，项目主题在 `public/oneauth.css`。不需要前端构建或 CDN。
+
 ## 网站接入
 
 1. 跳转：`https://你的认证域名/login?return_to=https%3A%2F%2Fapp.example.com%2Fauth%2Fcallback`。

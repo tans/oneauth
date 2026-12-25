@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { randomBytes, randomInt, generateKeyPairSync, createPrivateKey, createPublicKey, sign, createHash, createHmac, timingSafeEqual, scryptSync } from 'node:crypto';
-import { mkdirSync, chmodSync } from 'node:fs';
+import { mkdirSync, chmodSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { sendMail } from './smtp.mjs';
@@ -30,9 +30,20 @@ const build = /^[a-f0-9]{40}$/.test(revision)
   ? ' · <code title="'+revision+'">'+revision.slice(0,12)+'</code>'
   : '';
 const footer = '<footer><small>OneAuth · 邮箱身份签名服务 · v'+esc(packageInfo.version)+build+'</small></footer>';
-function page(title,body){return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+esc(title)+' · OneAuth</title><style>*{box-sizing:border-box}body{margin:0;background:#f7f8f5;color:#172217;font:16px system-ui,sans-serif}main{max-width:760px;margin:9vh auto;padding:24px}section{background:white;padding:26px;border:1px solid #e5e8df;border-radius:20px;margin:14px 0}h1{font-size:30px;margin:0 0 14px}h2{font-size:19px}p{line-height:1.55}label{display:block;margin:12px 0}input,button{width:100%;font:inherit;padding:13px;border-radius:10px;border:1px solid #d5ded0}button{background:#9df000;color:#142000;border:0;font-weight:650;cursor:pointer;margin-top:10px}a{color:#316024}small{color:#657062}table{width:100%;border-collapse:collapse;font-size:14px;overflow-wrap:anywhere}td,th{padding:10px;border-bottom:1px solid #eee;text-align:left}code{overflow-wrap:anywhere}</style></head><body><main><small>ONEAUTH / 统一身份</small><h1>'+esc(title)+'</h1>'+body+footer+'</main></body></html>'}
+const assets = {
+  '/assets/daisyui.css': readFileSync(new URL('./public/daisyui.css',import.meta.url),'utf8'),
+  '/assets/oneauth.css': readFileSync(new URL('./public/oneauth.css',import.meta.url),'utf8')
+};
+const panel=body=>'<section class="card card-border card-sm panel"><div class="card-body">'+body+'</div></section>';
+const formStart=(action,cls='stack')=>'<form class="'+cls+'" method="post" action="'+action+'">';
+const field=(title,attrs,cls='')=>'<label class="field '+cls+'">'+title+'<input class="input input-sm" '+attrs+'></label>';
+const primary=title=>'<button class="btn btn-primary btn-block" type="submit">'+title+'</button>';
+const ghost=title=>'<button class="btn btn-ghost btn-block btn-sm" type="submit">'+title+'</button>';
+function page(title,body,{wide=false,kicker='统一身份'}={}){
+  return '<!doctype html><html lang="zh-CN" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+esc(title)+' · OneAuth</title><link rel="stylesheet" href="/assets/daisyui.css"><link rel="stylesheet" href="/assets/oneauth.css"></head><body><header class="header"><div class="header-inner"><a class="brand" href="/"><span class="brand-icon" aria-hidden="true"></span>OneAuth</a><nav class="nav" aria-label="站点导航"><a class="btn btn-ghost btn-sm" href="/login">登录</a><a class="btn btn-ghost btn-sm" href="/admin">管理</a></nav></div></header><main class="shell'+(wide?' wide':'')+'"><div class="page-heading"><small class="kicker">'+esc(kicker)+'</small><h1>'+esc(title)+'</h1></div><div class="stack">'+body+'</div>'+footer+'</main></body></html>';
+}
 const hidden=(name,value)=>'<input type="hidden" name="'+esc(name)+'" value="'+esc(value)+'">';
-function send(res,status,body,type='text/html; charset=utf-8',additional={}){res.writeHead(status,{'Content-Type':type,'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https: http://localhost:* http://127.0.0.1:* http://[::1]:*",...additional});res.end(body)}
+function send(res,status,body,type='text/html; charset=utf-8',additional={}){res.writeHead(status,{'Content-Type':type,'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https: http://localhost:* http://127.0.0.1:* http://[::1]:*",...additional});res.end(body)}
 const redirect=(res,to,headers={})=>send(res,303,'','text/plain',{'Location':to,...headers});
 async function form(req){if(!req.headers['content-type']?.startsWith('application/x-www-form-urlencoded'))throw Error('请求格式不正确');let bytes=0,buf=[];for await(const c of req){bytes+=c.length;if(bytes>16384)throw Error('请求过大');buf.push(c)}return new URLSearchParams(Buffer.concat(buf).toString())}
 const cookie=(name,value,secure,age)=>name+'='+value+'; HttpOnly; SameSite=Lax; Path=/; Max-Age='+age+(secure?'; Secure':'');
@@ -65,13 +76,26 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
   function rate(bucket,limit,period){const t=now();const r=db.prepare('SELECT * FROM rate WHERE bucket=?').get(bucket);if(!r||r.start+period<=t){db.prepare('INSERT INTO rate VALUES(?,?,1) ON CONFLICT(bucket) DO UPDATE SET start=excluded.start,count=1').run(bucket,t);return true}if(r.count>=limit)return false;db.prepare('UPDATE rate SET count=count+1 WHERE bucket=?').run(bucket);return true;}
   const otpDigest=(email,code)=>createHmac('sha256',get('otp_key')).update(email+'\0'+code).digest('hex');
   const loginURL=target=>'/login?return_to='+encodeURIComponent(target);
-  const error=(res,msg,status=400)=>send(res,status,page('无法完成','<section><p>'+esc(msg)+'</p><p><a href="/">返回首页</a></p></section>'));
+  const error=(res,msg,status=400)=>send(res,status,page('无法完成',panel('<div class="alert alert-error alert-soft native-alert" role="alert">'+esc(msg)+'</div><a class="btn btn-ghost btn-block" href="/">返回首页</a>')));
   const adminView=()=>{
     const users=db.prepare('SELECT * FROM users ORDER BY last_login DESC LIMIT 200').all();
     const logs=db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT 200').all();
     const cfg=JSON.parse(get('smtp')||'{}');
     const time=n=>new Date(n*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'});
-    return page('管理后台','<section><p>用户 '+db.prepare('SELECT count(*) n FROM users').get().n+' · 已签发 '+db.prepare("SELECT count(*) n FROM audit WHERE kind='issued'").get().n+'</p><form method="post" action="/admin/smtp"><h2>SMTP 设置</h2><p><small>支持 TLS 465 或 STARTTLS 587；口令留空保留旧值。仅服务器使用。</small></p><label>主机<input required name="host" value="'+esc(cfg.host)+'"></label><label>端口<input required name="port" value="'+esc(cfg.port||465)+'"></label><label>账号<input name="user" value="'+esc(cfg.user)+'"></label><label>口令<input type="password" name="password" autocomplete="new-password"></label><label>发件邮箱<input type="email" required name="from" value="'+esc(cfg.from)+'"></label><button>保存发信配置</button></form></section><section><h2>用户</h2><table><tr><th>邮箱</th><th>最近登录</th></tr>'+users.map(u=>'<tr><td>'+esc(u.email)+'</td><td>'+time(u.last_login)+'</td></tr>').join('')+'</table></section><section><h2>最近登录及签发</h2><table><tr><th>邮箱</th><th>事件</th><th>目标</th><th>时间</th></tr>'+logs.map(l=>'<tr><td>'+esc(l.email)+'</td><td>'+esc(l.kind)+'</td><td>'+esc(l.target)+'</td><td>'+time(l.at)+'</td></tr>').join('')+'</table></section><form method="post" action="/admin/logout"><button>退出管理后台</button></form>');
+    const metric=(label,value)=>'<div class="metric"><span>'+label+'</span><strong>'+value+'</strong></div>';
+    const empty=(n)=>'<tr><td class="empty" colspan="'+n+'">暂无记录</td></tr>';
+    const table=(title,head,rows)=>panel('<div class="panel-title"><h2>'+title+'</h2><small>最近 200 条</small></div><div class="scroll-table" tabindex="0" aria-label="'+title+'"><table class="table table-sm"><thead><tr>'+head.map(x=>'<th scope="col">'+x+'</th>').join('')+'</tr></thead><tbody>'+(rows||empty(head.length))+'</tbody></table></div>');
+    const metrics='<div class="metrics">'+metric('用户',db.prepare('SELECT count(*) n FROM users').get().n)+metric('已签发',db.prepare("SELECT count(*) n FROM audit WHERE kind='issued'").get().n)+'</div>';
+    const smtp=panel('<h2>SMTP 设置</h2><p class="subtle">TLS 465 或 STARTTLS 587；口令留空保留原值。</p>'+formStart('/admin/smtp')+'<div class="smtp-fields">'+
+      field('主机','required name="host" value="'+esc(cfg.host)+'"')+
+      field('端口','required name="port" value="'+esc(cfg.port||465)+'"')+
+      field('账号','name="user" value="'+esc(cfg.user)+'"')+
+      field('口令','type="password" name="password" autocomplete="new-password"')+
+      field('发件邮箱','type="email" required name="from" value="'+esc(cfg.from)+'"','full')+
+      '</div>'+primary('保存发信配置')+'</form>');
+    const people=table('用户',['邮箱','最近登录'],users.map(u=>'<tr><td>'+esc(u.email)+'</td><td>'+time(u.last_login)+'</td></tr>').join(''));
+    const auditTable=table('最近登录及签发',['邮箱','事件','目标','时间'],logs.map(l=>'<tr><td>'+esc(l.email)+'</td><td><span class="badge badge-sm badge-ghost">'+esc(l.kind)+'</span></td><td>'+esc(l.target)+'</td><td>'+time(l.at)+'</td></tr>').join(''));
+    return page('管理后台',metrics+'<div class="admin-grid">'+smtp+people+'</div>'+auditTable+formStart('/admin/logout')+ghost('退出管理后台')+'</form>',{wide:true,kicker:'服务管理'});
   };
   const server=http.createServer(async(req,res)=>{
     try {
@@ -80,18 +104,19 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
       // Cross-site requests cannot initiate credentials, OTP operations, or sign-in handoffs.
       if(req.method==='POST'&&req.headers.origin!==issuer)return error(res,'请求来源不匹配',403);
       if(req.method==='GET'){
+        if(Object.hasOwn(assets,p))return send(res,200,assets[p],'text/css; charset=utf-8');
         if(p==='/public-key.pem')return send(res,200,pem,'text/plain; charset=utf-8',{'Access-Control-Allow-Origin':'*'});
         if(p==='/.well-known/jwks.json')return send(res,200,JSON.stringify({keys:[{...jwk,kid,alg:'EdDSA',use:'sig'}]}),'application/json',{'Access-Control-Allow-Origin':'*'});
         if(p==='/health')return send(res,200,'{"ok":true}','application/json');
-        if(p==='/')return send(res,200,page('一个邮箱，连接多个网站','<section><p>OneAuth 是独立身份验证中心。</p><p><a href="/login">邮箱登录</a> · <a href="/admin">管理后台</a></p><p><a href="/public-key.pem">公开公钥 PEM</a> · <a href="/.well-known/jwks.json">JWKS</a></p></section>'));
+        if(p==='/')return send(res,200,page('一个邮箱，连接多个网站',panel('<p class="hero-text">OneAuth 是独立身份验证中心。</p><a class="btn btn-primary btn-block" href="/login">邮箱登录</a><div class="links"><a class="link link-hover" href="/public-key.pem">公开公钥 PEM</a><a class="link link-hover" href="/.well-known/jwks.json">JWKS</a><a class="link link-hover" href="/admin">管理后台</a></div>')));
         if(p==='/login'){
           const target=safeTarget(url.searchParams.get('return_to')||''),s=session(req,'user');
-          if(s)return send(res,200,page('已登录','<section><p>'+esc(s.email)+'</p>'+(target?'<p>将向 <strong>'+esc(new URL(target).host)+'</strong> 分享已验证的邮箱身份。</p><form method="post" action="/issue">'+hidden('return_to',target)+'<button>确认并继续</button></form>':'<p>已建立 OneAuth 会话。</p>')+'<form method="post" action="/logout"><button>退出</button></form></section>'));
-          return send(res,200,page('邮箱登录','<section><form method="post" action="/otp">'+hidden('return_to',target)+'<label>邮箱<input name="email" type="email" required autocomplete="email"></label><button>发送验证码</button></form></section>'));
+          if(s)return send(res,200,page('已登录',panel('<div><small>当前邮箱</small><p class="identity">'+esc(s.email)+'</p></div>'+(target?'<div class="confirm-box">将向 <strong>'+esc(new URL(target).host)+'</strong> 分享已验证的邮箱身份。</div>'+formStart('/issue')+hidden('return_to',target)+primary('确认并继续')+'</form>':'<p class="subtle">已建立 OneAuth 会话。</p>')+formStart('/logout')+ghost('退出')+'</form>')));
+          return send(res,200,page('邮箱登录',panel(formStart('/otp')+hidden('return_to',target)+field('邮箱','name="email" type="email" required autocomplete="email"')+primary('发送验证码')+'</form>')));
         }
         if(p==='/admin'){
           if(session(req,'admin'))return send(res,200,adminView());
-          return send(res,200,page(get('admin_password')?'管理员登录':'初始化管理员','<section><form method="post" action="/admin/login">'+(!get('admin_password')?'<label>控制台初始化口令<input name="setup" type="password" required></label>':'')+'<label>管理员密码<input name="password" type="password" required minlength="12" autocomplete="current-password"></label><button>继续</button></form></section>'));
+          return send(res,200,page(get('admin_password')?'管理员登录':'初始化管理员',panel(formStart('/admin/login')+(!get('admin_password')?field('控制台初始化口令','name="setup" type="password" required'):'')+field('管理员密码','name="password" type="password" required minlength="12" autocomplete="current-password"')+primary('继续')+'</form>'),{kicker:'服务管理'}));
         }
         return error(res,'页面不存在',404);
       }
@@ -105,7 +130,7 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
         const code=String(randomInt(100000,1000000)),digest=otpDigest(e,code);
         db.prepare('INSERT INTO otp(email,digest,expires,created,tries) VALUES(?,?,?,?,0) ON CONFLICT(email) DO UPDATE SET digest=excluded.digest,expires=excluded.expires,created=excluded.created,tries=0').run(e,digest,now()+300,now());
         try{await deliver(cfg,e,code)}catch{db.prepare('DELETE FROM otp WHERE email=? AND digest=?').run(e,digest);return error(res,'邮件发送失败，请联系管理员',502)}
-        return send(res,200,page('输入验证码','<section><p>验证码已发送至 '+esc(e)+'，5 分钟有效。</p><form method="post" action="/verify">'+hidden('email',e)+hidden('return_to',t)+'<label>验证码<input name="code" required pattern="[0-9]{6}" inputmode="numeric" autocomplete="one-time-code"></label><button>登录</button></form></section>'));
+        return send(res,200,page('输入验证码',panel('<p class="subtle">验证码已发送至 <strong class="identity">'+esc(e)+'</strong>，5 分钟有效。</p>'+formStart('/verify')+hidden('email',e)+hidden('return_to',t)+field('验证码','name="code" required pattern="[0-9]{6}" inputmode="numeric" autocomplete="one-time-code"')+primary('登录')+'</form>')));
       }
       if(p==='/verify'){
         const e=email(),t=target(),code=f.get('code')||'';
