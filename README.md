@@ -46,6 +46,21 @@ HOST=0.0.0.0 PORT=3000 PUBLIC_URL=https://auth.example.com DB_PATH=/data/oneauth
 
 保护数据目录和备份（包含私钥、SMTP 配置与用户信息，默认数据目录权限 0700），保持 HTTPS；不要把数据库提交到仓库或暴露为静态文件。代理应限制请求速率，当前进程内 IP 限流不信任转发头。首版单实例，不支持多实例同时初始化。审计只记录实际登录和签发目标域名，不证明外部站完成登录。管理员不能在网页中读取私钥。
 
+### oneauth.minapp.xin
+
+[生产站点](https://oneauth.minapp.xin) 的页脚显示 `package.json` 中的版本和当前部署的 Git 提交。将指针悬停在短提交号上可以看到完整 SHA。
+
+推送到 `tans/oneauth` 的 `main` 后，GitHub 会调用 `/hooks/oneauth`。服务器在 `/data/hook/oneauth` 校验签名并排队，由 systemd 拉取 GitHub 上最新的 `main`，检查健康接口和页脚后确认部署。新版本启动失败时自动切回上一版。发布目录位于 `/data/oneauth/releases`，生产 SQLite 数据位于 `/data/oneauth/state`。
+
+服务器上可用以下命令查看发布结果或重试。
+
+```sh
+journalctl -u oneauth-deploy.service -u oneauth-hook.service -n 40 --no-pager
+systemctl start oneauth-deploy.service
+```
+
+`deploy/` 保存了生产部署脚本、systemd 单元和 OpenResty 配置。Webhook 密钥只保存在服务器及 GitHub 的 Webhook 配置中。服务单元、Hook 本身或代理配置变更需要在服务器上重新安装并重载。
+
 ## 验收
 
 ```sh
