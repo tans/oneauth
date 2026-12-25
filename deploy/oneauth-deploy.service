@@ -1,0 +1,9 @@
+[Unit]
+Description=Deploy OneAuth from GitHub main
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/data/hook/oneauth/deploy.sh
+TimeoutStartSec=5min

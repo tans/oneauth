@@ -5,6 +5,9 @@ import { mkdirSync, chmodSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { sendMail } from './smtp.mjs';
+import packageInfo from './package.json' with { type: 'json' };
+
+const revision = process.env.ONEAUTH_REVISION || '';
 
 const rand=()=>randomBytes(32).toString('base64url');
 const hash=x=>createHash('sha256').update(x).digest('hex');
@@ -21,7 +24,11 @@ export function safeTarget(raw){
   if(u.username||u.password||u.hash||!(u.protocol==='https:'||(u.protocol==='http:'&&loopback(u.hostname))))throw Error('回调地址必须为 HTTPS，本地开发可用 HTTP');
   return u.href;
 }
-function page(title,body){return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+esc(title)+' · OneAuth</title><style>*{box-sizing:border-box}body{margin:0;background:#f7f8f5;color:#172217;font:16px system-ui,sans-serif}main{max-width:760px;margin:9vh auto;padding:24px}section{background:white;padding:26px;border:1px solid #e5e8df;border-radius:20px;margin:14px 0}h1{font-size:30px;margin:0 0 14px}h2{font-size:19px}p{line-height:1.55}label{display:block;margin:12px 0}input,button{width:100%;font:inherit;padding:13px;border-radius:10px;border:1px solid #d5ded0}button{background:#9df000;color:#142000;border:0;font-weight:650;cursor:pointer;margin-top:10px}a{color:#316024}small{color:#657062}table{width:100%;border-collapse:collapse;font-size:14px;overflow-wrap:anywhere}td,th{padding:10px;border-bottom:1px solid #eee;text-align:left}code{overflow-wrap:anywhere}</style></head><body><main><small>ONEAUTH / 统一身份</small><h1>'+esc(title)+'</h1>'+body+'<p><small>OneAuth · 邮箱身份签名服务</small></p></main></body></html>'}
+const build = /^[a-f0-9]{40}$/.test(revision)
+  ? ' · <code title="'+revision+'">'+revision.slice(0,12)+'</code>'
+  : '';
+const footer = '<footer><small>OneAuth · 邮箱身份签名服务 · v'+esc(packageInfo.version)+build+'</small></footer>';
+function page(title,body){return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+esc(title)+' · OneAuth</title><style>*{box-sizing:border-box}body{margin:0;background:#f7f8f5;color:#172217;font:16px system-ui,sans-serif}main{max-width:760px;margin:9vh auto;padding:24px}section{background:white;padding:26px;border:1px solid #e5e8df;border-radius:20px;margin:14px 0}h1{font-size:30px;margin:0 0 14px}h2{font-size:19px}p{line-height:1.55}label{display:block;margin:12px 0}input,button{width:100%;font:inherit;padding:13px;border-radius:10px;border:1px solid #d5ded0}button{background:#9df000;color:#142000;border:0;font-weight:650;cursor:pointer;margin-top:10px}a{color:#316024}small{color:#657062}table{width:100%;border-collapse:collapse;font-size:14px;overflow-wrap:anywhere}td,th{padding:10px;border-bottom:1px solid #eee;text-align:left}code{overflow-wrap:anywhere}</style></head><body><main><small>ONEAUTH / 统一身份</small><h1>'+esc(title)+'</h1>'+body+footer+'</main></body></html>'}
 const hidden=(name,value)=>'<input type="hidden" name="'+esc(name)+'" value="'+esc(value)+'">';
 function send(res,status,body,type='text/html; charset=utf-8',additional={}){res.writeHead(status,{'Content-Type':type,'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https: http://localhost:* http://127.0.0.1:* http://[::1]:*",...additional});res.end(body)}
 const redirect=(res,to,headers={})=>send(res,303,'','text/plain',{'Location':to,...headers});

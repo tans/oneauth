@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch for queued OneAuth deployments
+
+[Path]
+PathExists=/data/hook/oneauth/inbox/pending
+
+[Install]
+WantedBy=multi-user.target

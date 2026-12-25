@@ -1,0 +1,20 @@
+[Unit]
+Description=OneAuth GitHub webhook
+After=network.target
+
+[Service]
+User=oneauth-hook
+Group=oneauth-hook
+LoadCredential=github-secret:/data/hook/oneauth/github-secret
+ExecStart=/usr/bin/node /data/hook/oneauth/github-hook.mjs
+Restart=on-failure
+RestartSec=2
+UMask=0077
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/data/hook/oneauth/inbox
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

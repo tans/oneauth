@@ -1,0 +1,22 @@
+[Unit]
+Description=OneAuth
+After=network.target
+
+[Service]
+User=oneauth
+Group=oneauth
+WorkingDirectory=/data/oneauth/current
+Environment=HOST=127.0.0.1 PORT=3494 PUBLIC_URL=https://oneauth.minapp.xin DB_PATH=/data/oneauth/state/oneauth.sqlite
+EnvironmentFile=/data/oneauth/current/revision.env
+ExecStart=/usr/bin/node /data/oneauth/current/server.mjs
+Restart=on-failure
+RestartSec=2
+UMask=0077
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/data/oneauth/state
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
