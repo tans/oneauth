@@ -1,0 +1,46 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createApp,safeTarget} from './server.mjs';
+import {verifyIdentity} from './verify.mjs';
+const decode=s=>JSON.parse(Buffer.from(s,'base64url'));
+const check=(token,pem,aud,iss,at=Math.floor(Date.now()/1000))=>verifyIdentity(token,{publicKey:pem,issuer:iss,callback:aud,now:at}).email;
+test('zero config, verification, signed handoff and persisted audit',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'oneauth-')),dbPath=join(dir,'db.sqlite'),sent=[];
+ let A=createApp({dbPath,announce(){},deliver:async(c,e,code)=>sent.push({e,code})});
+ const start=async()=>{await new Promise(resolve=>A.server.listen(0,'127.0.0.1',resolve));return 'http://127.0.0.1:'+A.server.address().port};
+ let base=await start();
+ const req=(p,o={})=>fetch(base+p,{...o,redirect:'manual'});const get=(p,cookie)=>req(p,{headers:cookie?{cookie}:{}});
+ const post=(p,fields,cookie,origin=base)=>req(p,{method:'POST',headers:{origin,'content-type':'application/x-www-form-urlencoded',...(cookie?{cookie}:{})},body:new URLSearchParams(fields)});
+ const take=r=>r.headers.get('set-cookie').split(';')[0];
+ const close=async()=>{await new Promise(resolve=>A.server.close(resolve));A.db.close()};
+ try{
+  const pem=await(await get('/public-key.pem')).text();assert(pem.includes('PUBLIC KEY'));assert(!pem.includes('PRIVATE KEY'));
+  assert.equal((await get('/.well-known/jwks.json')).status,200);
+  assert.equal((await post('/otp',{email:'tester@example.test'})).status,503);
+  assert.equal((await post('/admin/smtp',{host:'x',port:'465',from:'x@example.test'})).status,401);
+  const adminRes=await post('/admin/login',{setup:A.setupToken,password:'test password 12345'});assert.equal(adminRes.status,303);const admin=take(adminRes);
+  assert.equal((await post('/admin/smtp',{host:'mail.example.test',port:'465',from:'auth@example.test'},admin)).status,303);
+  const dest='https://example.test/callback',dest2='https://another.example.test/callback';
+  assert.equal((await post('/issue',{return_to:dest})).status,401);
+  assert.equal((await post('/otp',{email:'tester@example.test',return_to:dest},null,'https://evil.test')).status,403);
+  assert.equal((await post('/otp',{email:'tester@example.test',return_to:dest})).status,200);
+  const code=sent[0].code;assert.equal(sent[0].e,'tester@example.test');
+  assert.equal((await post('/verify',{email:sent[0].e,code:code==='000000'?'111111':'000000',return_to:dest})).status,400);
+  const vr=await post('/verify',{email:sent[0].e,code,return_to:dest});assert.equal(vr.status,303);const user=take(vr);
+  assert.equal((await post('/verify',{email:sent[0].e,code,return_to:dest})).status,400);
+  assert.match(await(await get('/login?return_to='+encodeURIComponent(dest),user)).text(),/example.test/);
+  const html=await(await post('/issue',{return_to:dest},user)).text();assert.match(html,/正在返回目标网站/);
+  const token=html.match(/name="token" value="([^"]+)"/)[1];assert.equal(check(token,pem,dest,base),sent[0].e);
+  assert.throws(()=>check(token,pem,dest2,base));assert.throws(()=>check(token,pem,dest,base,Math.floor(Date.now()/1000)+61));
+  const parts=token.split('.');parts[1]=Buffer.from(JSON.stringify({...decode(parts[1]),email:'attacker@example.test'})).toString('base64url');assert.throws(()=>check(parts.join('.'),pem,dest,base));
+  const h2=await(await post('/issue',{return_to:dest2},user)).text();assert.equal(check(h2.match(/name="token" value="([^"]+)"/)[1],pem,dest2,base),sent[0].e);
+  const dash=await(await get('/admin',admin)).text();assert.match(dash,/tester@example.test/);assert.match(dash,/another.example.test/);
+  assert(!((await(await get('/admin')).text()).includes('tester@example.test')));
+  assert.throws(()=>safeTarget('javascript:alert(1)'));assert.throws(()=>safeTarget('http://example.test'));
+  await close();A=createApp({dbPath,announce(){},deliver:async()=>{throw Error('not expected')}});base=await start();
+  assert.equal(await(await get('/public-key.pem')).text(),pem);assert.equal(A.db.prepare('SELECT count(*) n FROM users').get().n,1);assert.equal(A.db.prepare("SELECT count(*) n FROM audit WHERE kind='issued'").get().n,2);
+ }finally{await close();rmSync(dir,{recursive:true,force:true})}
+});
