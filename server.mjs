@@ -22,6 +22,8 @@ export function safeTarget(raw){
   if(raw.length>2048)throw Error('回调地址过长');
   const u=new URL(raw);
   if(u.username||u.password||u.hash||!(u.protocol==='https:'||(u.protocol==='http:'&&loopback(u.hostname))))throw Error('回调地址必须为 HTTPS，本地开发可用 HTTP');
+  if(u.searchParams.has('token'))throw Error('回调地址不能包含保留参数 token');
+  u.search=u.searchParams.toString();
   return u.href;
 }
 const build = /^[a-f0-9]{40}$/.test(revision)
@@ -78,8 +80,8 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
       // Cross-site requests cannot initiate credentials, OTP operations, or sign-in handoffs.
       if(req.method==='POST'&&req.headers.origin!==issuer)return error(res,'请求来源不匹配',403);
       if(req.method==='GET'){
-        if(p==='/public-key.pem')return send(res,200,pem,'text/plain; charset=utf-8');
-        if(p==='/.well-known/jwks.json')return send(res,200,JSON.stringify({keys:[{...jwk,kid,alg:'EdDSA',use:'sig'}]}),'application/json');
+        if(p==='/public-key.pem')return send(res,200,pem,'text/plain; charset=utf-8',{'Access-Control-Allow-Origin':'*'});
+        if(p==='/.well-known/jwks.json')return send(res,200,JSON.stringify({keys:[{...jwk,kid,alg:'EdDSA',use:'sig'}]}),'application/json',{'Access-Control-Allow-Origin':'*'});
         if(p==='/health')return send(res,200,'{"ok":true}','application/json');
         if(p==='/')return send(res,200,page('一个邮箱，连接多个网站','<section><p>OneAuth 是独立身份验证中心。</p><p><a href="/login">邮箱登录</a> · <a href="/admin">管理后台</a></p><p><a href="/public-key.pem">公开公钥 PEM</a> · <a href="/.well-known/jwks.json">JWKS</a></p></section>'));
         if(p==='/login'){
@@ -120,8 +122,9 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
       if(p==='/issue'){
         const s=session(req,'user'),t=target();if(!s)return error(res,'请先登录',401);if(!t)return error(res,'缺少目标网站');
         if(!rate('issue:'+s.email,100,600))return error(res,'签发过于频繁',429);
-        const token=mint(s.email,t,issuer);audit(s.email,'issued',new URL(t).origin);const nonce=rand();
-        return send(res,200,page('返回目标网站','<section><p>身份已签名，正在返回目标网站。</p><form id="handoff" method="post" action="'+esc(t)+'">'+hidden('token',token)+'<button>前往 '+esc(new URL(t).host)+'</button></form><script nonce="'+nonce+'">document.getElementById("handoff").submit()</script></section>'),'text/html; charset=utf-8',{'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; script-src 'nonce-"+nonce+"'; form-action "+new URL(t).origin});
+        const token=mint(s.email,t,issuer);audit(s.email,'issued',new URL(t).origin);
+        const destination=new URL(t);destination.searchParams.set('token',token);
+        return redirect(res,destination.href);
       }
       if(p==='/logout'||p==='/admin/logout'){
         const name=p==='/logout'?'oa_user':'oa_admin';db.prepare('DELETE FROM sessions WHERE digest=?').run(hash(readCookie(req,name)));return redirect(res,p==='/logout'?'/':'/admin',{'Set-Cookie':cookie(name,'',secure,0)});

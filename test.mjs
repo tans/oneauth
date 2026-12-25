@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createApp,safeTarget} from './server.mjs';
 import {verifyIdentity} from './verify.mjs';
+import {verifyBrowserIdentity} from './verify-browser.mjs';
 const decode=s=>JSON.parse(Buffer.from(s,'base64url'));
 const check=(token,pem,aud,iss,at=Math.floor(Date.now()/1000))=>verifyIdentity(token,{publicKey:pem,issuer:iss,callback:aud,now:at}).email;
 test('zero config, verification, signed handoff and persisted audit',async()=>{
@@ -23,7 +24,7 @@ test('zero config, verification, signed handoff and persisted audit',async()=>{
   assert.equal((await post('/admin/smtp',{host:'x',port:'465',from:'x@example.test'})).status,401);
   const adminRes=await post('/admin/login',{setup:A.setupToken,password:'test password 12345'});assert.equal(adminRes.status,303);const admin=take(adminRes);
   assert.equal((await post('/admin/smtp',{host:'mail.example.test',port:'465',from:'auth@example.test'},admin)).status,303);
-  const dest='https://example.test/callback',dest2='https://another.example.test/callback';
+  const dest='https://example.test/callback',dest2='https://another.example.test/callback?from=demo&state=a+b';
   assert.equal((await post('/issue',{return_to:dest})).status,401);
   assert.equal((await post('/otp',{email:'tester@example.test',return_to:dest},null,'https://evil.test')).status,403);
   assert.equal((await post('/otp',{email:'tester@example.test',return_to:dest})).status,200);
@@ -32,11 +33,18 @@ test('zero config, verification, signed handoff and persisted audit',async()=>{
   const vr=await post('/verify',{email:sent[0].e,code,return_to:dest});assert.equal(vr.status,303);const user=take(vr);
   assert.equal((await post('/verify',{email:sent[0].e,code,return_to:dest})).status,400);
   assert.match(await(await get('/login?return_to='+encodeURIComponent(dest),user)).text(),/example.test/);
-  const html=await(await post('/issue',{return_to:dest},user)).text();assert.match(html,/正在返回目标网站/);
-  const token=html.match(/name="token" value="([^"]+)"/)[1];assert.equal(check(token,pem,dest,base),sent[0].e);
+  const handoff=await post('/issue',{return_to:dest},user);assert.equal(handoff.status,303);
+  assert.equal(handoff.headers.get('referrer-policy'),'no-referrer');
+  const to=new URL(handoff.headers.get('location'));assert.equal(to.origin,'https://example.test');assert.equal(to.hash,'');
+  const token=to.searchParams.get('token');assert.equal(check(token,pem,dest,base),sent[0].e);
+  assert.equal((await verifyBrowserIdentity(token,{publicKey:pem,issuer:base,callback:dest})).email,sent[0].e);
+  assert.equal((await get('/public-key.pem')).headers.get('access-control-allow-origin'),'*');
+  assert.equal((await get('/.well-known/jwks.json')).headers.get('access-control-allow-origin'),'*');
   assert.throws(()=>check(token,pem,dest2,base));assert.throws(()=>check(token,pem,dest,base,Math.floor(Date.now()/1000)+61));
   const parts=token.split('.');parts[1]=Buffer.from(JSON.stringify({...decode(parts[1]),email:'attacker@example.test'})).toString('base64url');assert.throws(()=>check(parts.join('.'),pem,dest,base));
-  const h2=await(await post('/issue',{return_to:dest2},user)).text();assert.equal(check(h2.match(/name="token" value="([^"]+)"/)[1],pem,dest2,base),sent[0].e);
+  const h2=await post('/issue',{return_to:dest2},user);assert.equal(h2.status,303);const next=new URL(h2.headers.get('location'));
+  assert.equal(next.searchParams.get('from'),'demo');assert.equal(next.searchParams.get('state'),'a b');const nextToken=next.searchParams.get('token');next.searchParams.delete('token');assert.equal(next.href,dest2);assert.equal(check(nextToken,pem,dest2,base),sent[0].e);
+  await assert.rejects(verifyBrowserIdentity(nextToken,{publicKey:pem,issuer:base,callback:dest}));assert.throws(()=>safeTarget('https://example.test/?token=wrong'));
   const dash=await(await get('/admin',admin)).text();assert.match(dash,/tester@example.test/);assert.match(dash,/another.example.test/);
   assert(!((await(await get('/admin')).text()).includes('tester@example.test')));
   assert.throws(()=>safeTarget('javascript:alert(1)'));assert.throws(()=>safeTarget('http://example.test'));

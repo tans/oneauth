@@ -18,15 +18,15 @@ npm start
 
 1. 跳转：`https://你的认证域名/login?return_to=https%3A%2F%2Fapp.example.com%2Fauth%2Fcallback`。
 2. 用户验证邮箱并确认分享给目标站。已有 OneAuth 会话则无需再输验证码。
-3. 浏览器自动 POST `token` 到回调地址，失败可手动点击继续。站点无需预登记；目标站必须 HTTPS（本地 loopback HTTP 例外）。不要将 token 放到 URL 或日志。
-4. 目标站在可信后端验签并创建自己的用户会话。公钥：`GET /public-key.pem`，JWK：`GET /.well-known/jwks.json`。把公钥从预期的 OneAuth HTTPS 地址获取并可信缓存，不接受 token 内自带密钥。
+3. 浏览器收到 HTTP 303 后直接 GET 回调地址，例如 `https://app.example.com/auth/callback?token=<JWT>`。原有查询参数保留，只追加一个 `token`；回调地址不能预先带 token 或 # 片段。无需接收 POST，无需预登记；目标站必须 HTTPS（本地 loopback HTTP 例外）。
+4. 纯静态页面可读取查询参数，用公开公钥验签后管理自身 UI 登录状态；有受保护数据或权限的站点仍必须在可信后端验签并创建自己的安全会话。公钥：`GET /public-key.pem`，JWK：`GET /.well-known/jwks.json`。把公钥从预期的 OneAuth HTTPS 地址获取并可信缓存，不接受 token 内自带密钥。
 
 JWT 为 EdDSA/Ed25519；业务身份只有 `email`。最小传输字段 `iss`、`aud`（完整回调地址）、`iat`、`exp`（60 秒）。见 [verify.mjs](verify.mjs)：
 
 ```js
 import {verifyIdentity} from './verify.mjs';
 const publicKey = await (await fetch('https://auth.example.com/public-key.pem')).text();
-// 以下须在目标网站自己的可信后端执行；由表单读取 token。
+// 以下须在目标网站自己的可信后端执行；从回调 GET 查询参数读取 token。
 const {email} = verifyIdentity(token, {
   publicKey, issuer: 'https://auth.example.com',
   callback: 'https://app.example.com/auth/callback'
@@ -34,7 +34,24 @@ const {email} = verifyIdentity(token, {
 // email 是已验证身份；由目标站决定用户权限，创建自己的安全会话。
 ```
 
-静态网页也可以公开展示登录 UI，但必须有可信服务器才能保护数据、创建可信会话或执行有权限的操作。签名不加密；接收网站可看到邮箱。当前不存签发令牌的一次性消费记录，60 秒内同一目标可能重放。以后独立迭代防重放和密钥轮换。不要将其当成 OAuth/OIDC 兼容产品。
+静态接入可复制 [verify-browser.mjs](verify-browser.mjs) 到自己的站点，HTTPS 下使用浏览器 Web Crypto Ed25519 验签（需现代浏览器）：
+
+```js
+import {verifyBrowserIdentity} from "./verify-browser.mjs";
+const issuer = "https://oneauth.minapp.xin";
+const url = new URL(location.href);
+const tokens = url.searchParams.getAll("token");
+if (tokens.length !== 1) throw Error("Missing or ambiguous token");
+const token = tokens[0];
+url.searchParams.delete("token");
+url.hash = "";
+history.replaceState(null, "", url.href);
+const publicKey = await (await fetch(issuer + "/public-key.pem", {credentials: "omit", referrerPolicy: "no-referrer"})).text();
+const {email} = await verifyBrowserIdentity(token, {publicKey, issuer, callback: url.href});
+// 仅设置界面登录状态，不保存原始 token；业务授权必须由可信服务器执行。
+```
+
+回调页应设置 Referrer-Policy: no-referrer，第一时间移除 token 查询参数（在加载第三方资源前），代理/访问日志需要排除或脱敏 token。GET URL 仍可能被记录，不保存原始令牌。静态网页必须有可信服务器才能保护数据、创建可信会话或执行有权限的操作。签名不加密；接收网站可看到邮箱。当前不存签发令牌的一次性消费记录，60 秒内同一目标可能重放。以后独立迭代防重放和密钥轮换。不要将其当成 OAuth/OIDC 兼容产品。
 
 ## 部署
 
@@ -67,6 +84,6 @@ systemctl start oneauth-deploy.service
 npm test
 ```
 
-本地测试用隔离邮件捕获器，不向真实邮箱发信；通过 HTTP 完成管理员初始化、邮件设置、错误与正确验证码、验证码一次性消费、两目标签发、独立验签、篡改/错误目标/过期拒绝、管理权限和重启持久化。SMTP 真实提供商、浏览器公网跨站及生产部署需在服务器配置后验收。
+本地测试用隔离邮件捕获器，不向真实邮箱发信；通过 HTTP 完成管理员初始化、邮件设置、错误与正确验证码、验证码一次性消费、两目标 GET 回跳、查询参数保留、浏览器及后端独立验签、篡改/错误目标/过期拒绝、管理权限和重启持久化。SMTP 真实提供商、浏览器公网跨站及生产部署需在服务器配置后验收。
 
 3 分钟演示：启动 → 初始化后台和配置 SMTP → 从测试站点击登录 → 邮箱验证码 → 确认目标站 → 回调验签 → 第二站登录复用已有会话 → 后台检查两条签发事件。
