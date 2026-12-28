@@ -20,7 +20,7 @@ test('zero config, verification, signed handoff and persisted audit',async()=>{
  const close=async()=>{await new Promise(resolve=>A.server.close(resolve));A.db.close()};
  try{
   const home=await get('/');const homeText=await home.text();assert.equal(home.status,200);
-  assert.match(homeText,/data-theme="light"/);assert.match(homeText,/href="\/assets\/daisyui\.css"/);assert.match(homeText,/href="\/assets\/oneauth\.css"/);assert.match(homeText,/btn btn-primary/);assert.match(homeText,/v0\.1\.5/);
+  assert.match(homeText,/data-theme="light"/);assert.match(homeText,/href="\/assets\/daisyui\.css"/);assert.match(homeText,/href="\/assets\/oneauth\.css"/);assert.match(homeText,/btn btn-primary/);assert.match(homeText,/v0\.1\.6/);
   assert.match(home.headers.get('content-security-policy'),/style-src 'self'/);assert(!home.headers.get('content-security-policy').includes('unsafe-inline'));
   assert(!homeText.includes('<script'));assert(!homeText.includes('<style'));
   assert.match(homeText,/href="\/login"/);assert.match(homeText,/href="\/llms.txt"/);assert.match(homeText,/href="\/guide"/);
@@ -30,7 +30,7 @@ test('zero config, verification, signed handoff and persisted audit',async()=>{
   for(const p of ['/assets/daisyui.css','/assets/oneauth.css']){const css=await get(p);assert.equal(css.status,200);assert.match(css.headers.get('content-type'),/^text\/css/);assert((await css.text()).length>1000);}
   const daisy=await(await get('/assets/daisyui.css')).text();assert.match(daisy,/daisyUI 5\.7\.0/);assert.match(daisy,/\.btn-primary\{/);
   const custom=await(await get('/assets/oneauth.css')).text();assert.match(custom,/--color-primary:#176bff/);
-  const login=await(await get('/login')).text();assert.match(login,/method="post" action="\/otp"/);assert.match(login,/class="input input-sm" name="email"/);
+  const login=await(await get('/login')).text();assert.match(login,/method="post" action="\/password\/login"/);assert.match(await(await get('/login?mode=otp')).text(),/method="post" action="\/otp"/);assert.match(login,/class="input input-sm" name="email"/);
   const pem=await(await get('/public-key.pem')).text();assert(pem.includes('PUBLIC KEY'));assert(!pem.includes('PRIVATE KEY'));
   assert.equal((await get('/.well-known/jwks.json')).status,200);
   const guide=await get('/llms.txt');assert.equal(guide.status,200);assert.match(guide.headers.get('content-type'),/^text\/plain/);const guideText=await guide.text();assert.match(guideText,/return_to/);assert.match(guideText,/publisher\/oneauth\.mjs/);assert.doesNotMatch(guideText,/BEGIN PRIVATE KEY/);
@@ -81,5 +81,63 @@ test('zero config, verification, signed handoff and persisted audit',async()=>{
   assert.equal((await post('/admin/login',{password:'123456'})).status,303);
   assert.equal((await post('/admin/login',{password:'000000'})).status,403);
   assert.equal(await(await get('/public-key.pem')).text(),pem);assert.equal(A.db.prepare('SELECT count(*) n FROM users').get().n,2);assert.equal(A.db.prepare("SELECT count(*) n FROM audit WHERE kind='issued'").get().n,3);
+ }finally{await close();rmSync(dir,{recursive:true,force:true})}
+});
+
+
+test('password enrollment and recovery require email proof; password login persists and issues the same identity',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'oneauth-password-')),dbPath=join(dir,'db.sqlite'),sent=[];
+ let A=createApp({dbPath,deliver:async(c,e,code)=>sent.push({e,code})});
+ const start=async()=>{await new Promise(resolve=>A.server.listen(0,'127.0.0.1',resolve));return 'http://127.0.0.1:'+A.server.address().port};
+ let base=await start();
+ const get=(p,cookie)=>fetch(base+p,{redirect:'manual',headers:cookie?{cookie}:{}});
+ const post=(p,fields,cookie,origin=base)=>fetch(base+p,{redirect:'manual',method:'POST',headers:{origin,'content-type':'application/x-www-form-urlencoded',...(cookie?{cookie}:{})},body:new URLSearchParams(fields)});
+ const take=r=>r.headers.get('set-cookie').split(';')[0];
+ const close=async()=>{await new Promise(resolve=>A.server.close(resolve));A.db.close()};
+ const email='password-test@example.test',password='OneAuth-test-password-1',password2='OneAuth-test-password-2',dest='https://app.example.test/callback?state=example';
+ try{
+  const admin=take(await post('/admin/login',{password:'000000'}));
+  assert.equal((await post('/admin/smtp',{host:'mail.example.test',port:'465',from:'auth@example.test'},admin)).status,303);
+  const login=await(await get('/login?return_to='+encodeURIComponent(dest))).text();
+  assert.match(login,/密码登录/);assert.match(login,/验证码登录/);assert.match(login,/autocomplete="current-password"/);
+  assert.match(login,/return_to=https%3A%2F%2Fapp.example.test%2Fcallback%3Fstate%3Dexample/);
+  assert.equal((await post('/password/login',{email,password})).status,403);
+  assert.equal((await post('/verify',{email,password,code:'123456'})).status,400);
+  assert.equal(A.db.prepare('SELECT count(*) n FROM user_passwords').get().n,0);
+  assert.equal((await post('/otp',{email,return_to:dest})).status,200);
+  const otpOnly=await post('/verify',{email,code:sent[0].code,return_to:dest});
+  assert.equal(otpOnly.status,303);const existing=take(otpOnly);
+  assert.equal(A.db.prepare('SELECT count(*) n FROM user_passwords').get().n,0);
+  assert.match(await(await get('/login?mode=otp',existing)).text(),/password-test@example.test/);
+  const otpSetup=await post('/otp',{email,return_to:dest});assert.match(await otpSetup.text(),/设置或重置密码/);
+  const code=sent[1].code;
+  assert.equal((await post('/verify',{email,code,password:'short'})).status,400);
+  assert.equal((await post('/verify',{email,code:code==='111111'?'222222':'111111',password})).status,400);
+  assert.equal(A.db.prepare('SELECT count(*) n FROM user_passwords').get().n,0);
+  const setup=await post('/verify',{email,code,password,return_to:dest});assert.equal(setup.status,303);
+  const first=take(setup);const stored=A.db.prepare('SELECT digest FROM user_passwords WHERE email=?').get(email).digest;
+  assert.match(stored,/^[A-Za-z0-9_-]+:[a-f0-9]{64}$/);assert(!stored.includes(password));
+  assert.equal((await post('/issue',{return_to:dest},existing)).status,401);
+  assert.equal((await post('/verify',{email,code,password:password2})).status,400);
+  assert.equal((await post('/password/login',{email,password},null,'https://evil.test')).status,403);
+  assert.equal((await post('/password/login',{email,password:'wrong-password'})).status,403);
+  const logged=await post('/password/login',{email:email.toUpperCase(),password,return_to:dest});
+  assert.equal(logged.status,303);const second=take(logged);assert.equal(logged.headers.get('location'),'/login?return_to='+encodeURIComponent(dest));
+  const issue=await post('/issue',{return_to:dest},second);assert.equal(issue.status,303);
+  const pem=await(await get('/public-key.pem')).text();
+  assert.equal(check(new URL(issue.headers.get('location')).searchParams.get('token'),pem,dest,base),email);
+  assert.equal(sent.length,2); // no email on password login
+  for(let i=0;i<8;i++)assert.equal((await post('/password/login',{email,password:'wrong-password'})).status,403);
+  assert.equal((await post('/password/login',{email,password})).status,429);
+  assert.equal((await post('/otp',{email})).status,200);
+  const reset=await post('/verify',{email,code:sent[2].code,password:password2});assert.equal(reset.status,303);
+  assert.equal((await post('/issue',{return_to:dest},first)).status,401);
+  assert.equal((await post('/issue',{return_to:dest},second)).status,401);
+  assert.equal((await post('/password/login',{email,password})).status,403);
+  const resetCookie=take(reset);
+  await close();A=createApp({dbPath,deliver:async()=>{throw Error('not expected')}});base=await start();
+  assert.equal((await post('/password/login',{email,password:password2})).status,303);
+  assert.match(await(await get('/',resetCookie)).text(),/password-test@example.test/);
+  assert.equal(A.db.prepare('SELECT count(*) n FROM users').get().n,1);
  }finally{await close();rmSync(dir,{recursive:true,force:true})}
 });

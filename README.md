@@ -14,6 +14,10 @@ npm start
 
 管理后台配置 SMTP：465（TLS）或 587（STARTTLS）、账号、口令、发件邮箱。支持 AUTH LOGIN，也支持不需要认证的 TLS SMTP 中继。配置真实邮件服务后才能接收验证码；未配置时首页和管理后台仍可运行，发信明确返回不可用，不会伪造已验证身份。接入指南及公钥不需登录。
 
+## 邮箱密码登录
+
+默认展示邮箱＋密码登录，也可以切换到验证码登录。首次使用或忘记密码时，选择验证码登录，在输入收到的验证码时填写可选的新密码（8–128 位）；留空仍可仅用验证码登录。登录后的「我的应用」也提供设置 / 重置密码入口。密码以随机盐和 scrypt 摘要保存，验证邮箱后才能设置或重置，不存明文。重置后旧 OneAuth 用户会话失效，第三方应用自身的会话不受影响。原有邮箱账号和第三方接入无需迁移。
+
 ## UI
 
 紧凑浅色视觉规范见 [design.md](design.md)。DaisyUI 5.7.0 MIT 所需编译组件随应用同源发布，项目主题在 `public/oneauth.css`。不需要前端构建或 CDN。
@@ -25,7 +29,7 @@ npm start
 给 Agent 的公开接入指南：[llms.txt](llms.txt)，上线后访问 https://oneauth.minapp.xin/llms.txt。实际 MIAO 样板见 [OneAuth adapter](https://github.com/tans/miao/blob/a5f661c8383c74f7e0ff10d748e9573db01a3bbb/publisher/oneauth.mjs)。
 
 1. 跳转：`https://你的认证域名/login?return_to=https%3A%2F%2Fapp.example.com%2Fauth%2Fcallback`。
-2. 用户验证邮箱并确认分享给目标站。已有 OneAuth 会话则无需再输验证码。
+2. 用户用密码或邮箱验证码登录并确认分享给目标站。已有 OneAuth 会话则无需重复登录。
 3. 浏览器收到 HTTP 303 后直接 GET 回调地址，例如 `https://app.example.com/auth/callback?token=<JWT>`。原有查询参数保留，只追加一个 `token`；回调地址不能预先带 token 或 # 片段。无需接收 POST，无需预登记；目标站必须 HTTPS（本地 loopback HTTP 例外）。
 4. 纯静态页面可读取查询参数，用公开公钥验签后管理自身 UI 登录状态；有受保护数据或权限的站点仍必须在可信后端验签并创建自己的安全会话。公钥：`GET /public-key.pem`，JWK：`GET /.well-known/jwks.json`。把公钥从预期的 OneAuth HTTPS 地址获取并可信缓存，不接受 token 内自带密钥。
 
@@ -99,3 +103,4 @@ npm test
 本地测试用隔离邮件捕获器，不向真实邮箱发信；通过 HTTP 完成管理员初始化、邮件设置、错误与正确验证码、验证码一次性消费、两目标 GET 回跳、查询参数保留、浏览器及后端独立验签、篡改/错误目标/过期拒绝、管理权限和重启持久化。SMTP 真实提供商、浏览器公网跨站及生产部署需在服务器配置后验收。
 
 3 分钟演示：启动 → 初始化后台和配置 SMTP → 从测试站点击登录 → 邮箱验证码 → 确认目标站 → 回调验签 → 第二站登录复用已有会话 → 后台检查两条签发事件。
+

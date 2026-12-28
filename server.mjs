@@ -15,6 +15,7 @@ const equal=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.length===b.length
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const b64=x=>Buffer.from(JSON.stringify(x)).toString('base64url');
 const emailOK=x=>typeof x==='string'&&x.length<=254&&/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(x);
+const validPassword=p=>typeof p==='string'&&p.length>=8&&p.length<=128&&Buffer.byteLength(p)<=512;
 const now=()=>Math.floor(Date.now()/1000);
 const loopback=x=>['localhost','127.0.0.1','[::1]'].includes(x);
 export function safeTarget(raw){
@@ -77,6 +78,7 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
   db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
   CREATE TABLE IF NOT EXISTS config(k TEXT PRIMARY KEY,v TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS users(email TEXT PRIMARY KEY, created INTEGER NOT NULL,last_login INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS user_passwords(email TEXT PRIMARY KEY,digest TEXT NOT NULL,updated INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS otp(email TEXT PRIMARY KEY,digest TEXT NOT NULL,expires INTEGER NOT NULL,created INTEGER NOT NULL,tries INTEGER DEFAULT 0);
   CREATE TABLE IF NOT EXISTS sessions(digest TEXT PRIMARY KEY,email TEXT NOT NULL,role TEXT NOT NULL,expires INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, email TEXT NOT NULL, kind TEXT NOT NULL,target TEXT NOT NULL,at INTEGER NOT NULL);
@@ -87,6 +89,8 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
   if(!get('private_key')){const {privateKey,publicKey}=generateKeyPairSync('ed25519');set('private_key',privateKey.export({format:'pem',type:'pkcs8'}));set('public_key',publicKey.export({format:'pem',type:'spki'}));}
   if(!get('otp_key'))set('otp_key',rand());
   const passwordHash=password=>{const salt=rand();return salt+':'+scryptSync(password,salt,32).toString('hex');};
+  const dummyPasswordHash=passwordHash(rand());
+  function checkPassword(password,stored){const [salt,digest]=stored.split(':');return equal(digest,scryptSync(password,salt,32).toString('hex'));}
   if(!get('admin_password')){
     const initial=initialAdminPassword||'000000';
     if(!/^\d{6}$/.test(initial))throw Error('首次管理员密码须为六位数字');
@@ -101,9 +105,23 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
   function createSession(email,role){db.prepare('DELETE FROM sessions WHERE expires<=?').run(now());const token=rand();db.prepare('INSERT INTO sessions VALUES(?,?,?,?)').run(hash(token),email,role,now()+(role==='admin'?43200:604800));return token;}
   function rate(bucket,limit,period){const t=now();const r=db.prepare('SELECT * FROM rate WHERE bucket=?').get(bucket);if(!r||r.start+period<=t){db.prepare('INSERT INTO rate VALUES(?,?,1) ON CONFLICT(bucket) DO UPDATE SET start=excluded.start,count=1').run(bucket,t);return true}if(r.count>=limit)return false;db.prepare('UPDATE rate SET count=count+1 WHERE bucket=?').run(bucket);return true;}
   const otpDigest=(email,code)=>createHmac('sha256',get('otp_key')).update(email+'\0'+code).digest('hex');
-  const loginURL=target=>'/login?return_to='+encodeURIComponent(target);
+  const loginURL=(target,mode='')=>'/login?return_to='+encodeURIComponent(target)+(mode?'&mode='+mode:'');
+  function completeLogin(res,e,t,secure){
+    db.prepare('INSERT INTO users VALUES(?,?,?) ON CONFLICT(email) DO UPDATE SET last_login=excluded.last_login').run(e,now(),now());
+    audit(e,'login');return redirect(res,loginURL(t),{'Set-Cookie':cookie('oa_user',createSession(e,'user'),secure,604800)});
+  }
   const error=(res,msg,status=400)=>send(res,status,page('无法完成',panel('<div class="alert alert-error alert-soft native-alert" role="alert">'+esc(msg)+'</div><a class="btn btn-ghost btn-block" href="/">返回首页</a>')));
   const publicLinks='<div class="links home-links"><a class="link link-hover" href="/llms.txt">Agent 接入</a><a class="link link-hover" href="/guide">第三方接入指南</a></div>';
+  function loginView(t,mode='password',e='',notice=''){
+    const otp=mode==='otp';
+    const tabs='<div class="links home-links login-methods"><a class="'+(otp?'':'selected')+'" href="'+esc(loginURL(t))+'"'+(otp?'':' aria-current="page"')+'>密码登录</a><a class="'+(otp?'selected':'')+'" href="'+esc(loginURL(t,'otp'))+'"'+(otp?' aria-current="page"':'')+'>验证码登录</a></div>';
+    return page('邮箱登录',panel(tabs+
+      (notice?'<div class="alert alert-error alert-soft native-alert" role="alert">'+esc(notice)+'</div>':'')+
+      formStart(otp?'/otp':'/password/login')+hidden('return_to',t)+field('邮箱','name="email" type="email" required autocomplete="username" value="'+esc(e)+'"')+
+      (otp?'':field('密码','name="password" type="password" required maxlength="128" autocomplete="current-password"'))+
+      primary(otp?'发送验证码':'登录')+'</form>'+
+      (otp?'<p class="subtle">验证邮箱时可设置或重置密码。</p>':'<a class="btn btn-ghost btn-block btn-sm" href="'+esc(loginURL(t,'otp'))+'">首次登录 / 忘记密码</a>')),{kicker:''});
+  }
   function historyView(user){
     const rows=db.prepare("SELECT target,MAX(at) last_used,MAX(id) last_id FROM audit WHERE email=? AND kind='issued' AND target<>'' GROUP BY target ORDER BY last_id DESC LIMIT 100").all(user.email);
     const links=[];
@@ -116,11 +134,11 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
       }catch{/* Ignore malformed historical data. */}
     }
     return page('我的应用',panel('<p class="identity">'+esc(user.email)+'</p><h2>最近授权的应用</h2>'+
-      (links.length?'<ul class="app-history">'+links.join('')+'</ul>':'<p class="subtle">暂无记录</p>')+formStart('/logout')+ghost('退出')+'</form>'+publicLinks),{kicker:''});
+      (links.length?'<ul class="app-history">'+links.join('')+'</ul>':'<p class="subtle">暂无记录</p>')+'<a class="btn btn-ghost btn-block btn-sm" href="/login?mode=otp">设置 / 重置密码</a>'+formStart('/logout')+ghost('退出')+'</form>'+publicLinks),{kicker:''});
   }
   const otpPage=(e,t,seconds,status=200,notice='')=>page('输入验证码',panel(
     '<p class="subtle">'+(notice?esc(notice):'验证码已发送至 <strong class="identity">'+esc(e)+'</strong>，5 分钟有效。')+'</p>'+
-    formStart('/verify')+hidden('email',e)+hidden('return_to',t)+field('验证码','name="code" required pattern="[0-9]{6}" inputmode="numeric" autocomplete="one-time-code"')+primary('登录')+'</form>'+
+    formStart('/verify')+hidden('email',e)+hidden('return_to',t)+field('验证码','name="code" required pattern="[0-9]{6}" inputmode="numeric" autocomplete="one-time-code"')+field('设置或重置密码（可选）','name="password" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="至少 8 位，留空仅登录"')+primary('登录')+'</form>'+
     formStart('/otp')+hidden('email',e)+hidden('return_to',t)+'<button id="resend-otp" data-seconds="'+Math.max(0,Math.min(60,seconds))+'" class="btn btn-ghost btn-block btn-sm" type="submit">重新发送验证码</button></form><script src="/assets/otp.js" defer></script>'));
   const sendOtpPage=(res,e,t,seconds,status=200,notice='')=>send(res,status,otpPage(e,t,seconds,status,notice),'text/html; charset=utf-8',{'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"});
   const adminView=()=>{
@@ -160,9 +178,11 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
         if(p==='/guide')return send(res,200,integrationGuide());
         if(p==='/login'){
           const target=safeTarget(url.searchParams.get('return_to')||''),s=session(req,'user');
+          // Explicit OTP mode also lets an already signed-in user reset their password.
+          if(url.searchParams.get('mode')==='otp')return send(res,200,loginView(target,'otp',s?.email||''));
           if(s&&!target)return send(res,200,historyView(s));
           if(s)return send(res,200,page('已登录',panel('<div><small>当前邮箱</small><p class="identity">'+esc(s.email)+'</p></div>'+(target?'<div class="confirm-box">将向 <strong>'+esc(new URL(target).host)+'</strong> 分享已验证的邮箱身份。</div>'+formStart('/issue')+hidden('return_to',target)+primary('确认并继续')+'</form>':'<p class="subtle">已建立 OneAuth 会话。</p>')+formStart('/logout')+ghost('退出')+'</form>')));
-          return send(res,200,page('邮箱登录',panel(formStart('/otp')+hidden('return_to',target)+field('邮箱','name="email" type="email" required autocomplete="email"')+primary('发送验证码')+'</form>')));
+          return send(res,200,loginView(target));
         }
         if(p==='/admin'){
           if(session(req,'admin'))return send(res,200,adminView());
@@ -172,6 +192,16 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
       }
       if(req.method!=='POST')return error(res,'不支持此方法',405);
       const f=await form(req),target=()=>safeTarget(f.get('return_to')||''),email=()=>String(f.get('email')||'').trim().toLowerCase();
+      if(p==='/password/login'){
+        const e=email(),t=target(),password=f.get('password')||'';
+        if(!emailOK(e)||!password||password.length>128||Buffer.byteLength(password)>512)return send(res,400,loginView(t,'password',e,'请输入正确的邮箱和密码'));
+        if(!rate('password-ip:'+req.socket.remoteAddress,40,600)||!rate('password-email:'+e,8,600))return send(res,429,loginView(t,'password',e,'尝试次数过多，请稍后再试或使用验证码'));
+        const stored=db.prepare('SELECT digest FROM user_passwords WHERE email=?').get(e)?.digest;
+        const matches=checkPassword(password,stored||dummyPasswordHash);
+        if(!stored||!matches)return send(res,403,loginView(t,'password',e,'邮箱或密码不正确，可使用验证码登录'));
+        db.prepare('DELETE FROM rate WHERE bucket=?').run('password-email:'+e);
+        return completeLogin(res,e,t,secure);
+      }
       if(p==='/otp'){
         const e=email(),t=target();if(!emailOK(e))return error(res,'邮箱格式错误');
         const cfg=JSON.parse(get('smtp')||'{}');if(!cfg.host)return error(res,'管理员尚未配置邮件服务',503);
@@ -183,16 +213,27 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
         return sendOtpPage(res,e,t,created+60-now());
       }
       if(p==='/verify'){
-        const e=email(),t=target(),code=f.get('code')||'';
+        const e=email(),t=target(),code=f.get('code')||'',password=f.get('password')||'';
+        if(password&&!validPassword(password))return sendOtpPage(res,e,t,Math.max(0,(db.prepare('SELECT created FROM otp WHERE email=?').get(e)?.created||0)+60-now()),400,'密码至少 8 位，最多 128 位，请重新输入验证码和密码。');
         if(!emailOK(e)||!/^\d{6}$/.test(code))return error(res,'邮箱或验证码格式错误');
         if(!rate('verify-ip:'+req.socket.remoteAddress,100,600))return error(res,'尝试次数过多',429);
         const r=db.prepare('SELECT * FROM otp WHERE email=?').get(e);
         if(!r||r.expires<=now()||r.tries>=5)return error(res,'验证码已过期或尝试次数过多');
         db.prepare('UPDATE otp SET tries=tries+1 WHERE email=?').run(e);
         if(!equal(r.digest,otpDigest(e,code)))return error(res,'验证码不正确');
-        db.prepare('DELETE FROM otp WHERE email=?').run(e);
-        db.prepare('INSERT INTO users VALUES(?,?,?) ON CONFLICT(email) DO UPDATE SET last_login=excluded.last_login').run(e,now(),now());
-        audit(e,'login');return redirect(res,loginURL(t),{'Set-Cookie':cookie('oa_user',createSession(e,'user'),secure,604800)});
+        // Password creation/reset requires a fresh successful email proof.
+        const digest=password?passwordHash(password):'';
+        db.exec('BEGIN');
+        try{
+          db.prepare('DELETE FROM otp WHERE email=?').run(e);
+          if(digest){
+            db.prepare('INSERT INTO user_passwords VALUES(?,?,?) ON CONFLICT(email) DO UPDATE SET digest=excluded.digest,updated=excluded.updated').run(e,digest,now());
+            db.prepare("DELETE FROM sessions WHERE email=? AND role='user'").run(e);
+            db.prepare('DELETE FROM rate WHERE bucket=?').run('password-email:'+e);
+          }
+          db.exec('COMMIT');
+        }catch(err){db.exec('ROLLBACK');throw err}
+        return completeLogin(res,e,t,secure);
       }
       if(p==='/issue'){
         const s=session(req,'user'),t=target();if(!s)return error(res,'请先登录',401);if(!t)return error(res,'缺少目标网站');
@@ -234,3 +275,4 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const {server}=createApp({dbPath:process.env.DB_PATH||'data/oneauth.sqlite',publicUrl});
  server.listen(Number(process.env.PORT||3000),host,()=>console.log('OneAuth listening: '+(publicUrl||'http://'+host+':'+server.address().port)));
 }
+
