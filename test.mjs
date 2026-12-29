@@ -20,7 +20,7 @@ test('zero config, verification, signed handoff and persisted audit',async()=>{
  const close=async()=>{await new Promise(resolve=>A.server.close(resolve));A.db.close()};
  try{
   const home=await get('/');const homeText=await home.text();assert.equal(home.status,200);
-  assert.match(homeText,/data-theme="light"/);assert.match(homeText,/href="\/assets\/daisyui\.css"/);assert.match(homeText,/href="\/assets\/oneauth\.css"/);assert.match(homeText,/btn btn-primary/);assert.match(homeText,/v0\.1\.9/);
+  assert.match(homeText,/data-theme="light"/);assert.match(homeText,/href="\/assets\/daisyui\.css"/);assert.match(homeText,/href="\/assets\/oneauth\.css"/);assert.match(homeText,/btn btn-primary/);assert.match(homeText,/v0\.1\.10/);
   assert.match(home.headers.get('content-security-policy'),/style-src 'self'/);assert(!home.headers.get('content-security-policy').includes('unsafe-inline'));
   assert(!homeText.includes('<script'));assert(!homeText.includes('<style'));
   assert.match(homeText,/href="\/login"/);assert.match(homeText,/href="\/llms.txt"/);assert.match(homeText,/href="\/guide"/);
@@ -198,16 +198,16 @@ test('WeChat server handoff binds a verified email and preserves the original On
  const origin='https://oneauth.example.test';
  const wechat={appId:'wx0000000000000000',appSecret:'0'.repeat(32)};
  const email='wechat-test@example.test',dest='https://miao.example.test/callback?state=demo';
- let exchanges=0,app,base;
+ let exchanges=0,openId='wechat-app-user',app,base;
  const start=async()=>{
-  app=createApp({dbPath,publicUrl:origin,wechat,deliver:async(c,e,code)=>sent.push({e,code}),
+  app=createApp({dbPath,publicUrl:origin,wechat,deliver:async(c,e,code,purpose)=>sent.push({e,code,purpose}),
    wechatFetch:async(url,options)=>{
     exchanges++;
     assert.equal(url.origin,'https://api.weixin.qq.com');
     assert.equal(url.pathname,'/sns/oauth2/access_token');
     assert.equal(url.searchParams.get('grant_type'),'authorization_code');
     assert.equal(options.redirect,'error');
-    return Response.json({access_token:'provider-test-token',openid:'wechat-app-user'});
+    return Response.json({access_token:'provider-test-token',openid:openId});
    }});
   await new Promise(resolve=>app.server.listen(0,'127.0.0.1',resolve));
   base='http://127.0.0.1:'+app.server.address().port;
@@ -240,8 +240,12 @@ test('WeChat server handoff binds a verified email and preserves the original On
   assert.match((await get(initial.path+'&state=ignored',initial.cookie)).headers.get('location'),/wechat=retry/);
   assert.equal(exchanges,0);
   const unlinked=await get(initial.path,initial.cookie);
-  assert.match(unlinked.headers.get('location'),/wechat=unlinked/);
+  assert.equal(unlinked.headers.get('location'),'/auth/wechat/email');
   assert(!unlinked.headers.getSetCookie().some(cookie=>cookie.startsWith('oa_user=')));
+  const bindForm=take(unlinked,'oa_wechat');
+  assert.match(await(await get('/auth/wechat/email',bindForm)).text(),/绑定邮箱/);
+  assert.equal((await get('/auth/wechat/email')).headers.get('location'),'/login?return_to=&wechat=expired');
+  assert.equal((await post('/auth/wechat/email/verify',{email,code:'123456'},bindForm)).status,400);
   assert.match((await get(initial.path,initial.cookie)).headers.get('location'),/wechat=retry/);
   assert.equal(exchanges,1);
 
@@ -274,7 +278,36 @@ test('WeChat server handoff binds a verified email and preserves the original On
   const pem=await(await get('/public-key.pem')).text();
   assert.equal(check(new URL(issue.headers.get('location')).searchParams.get('token'),pem,dest,origin),email);
   assert.equal((await post('/settings/wechat/unlink',{},session)).status,303);
-  const removed=await scanStart({});
-  assert.match((await get(removed.path,removed.cookie)).headers.get('location'),/wechat=unlinked/);
+  const removed=await scanStart({return_to:dest});
+  const emailPage=await get(removed.path,removed.cookie);
+  assert.equal(emailPage.headers.get('location'),'/auth/wechat/email');
+  const anonymous=take(emailPage,'oa_wechat');
+  assert.equal((await post('/auth/wechat/email/send',{email},anonymous,'https://foreign.example.test')).status,403);
+  assert.equal((await post('/otp',{email})).status,200);
+  const genericCode=sent.at(-1).code;
+  assert.equal((await post('/auth/wechat/email/verify',{email,code:genericCode},anonymous)).status,400);
+  assert.equal((await post('/auth/wechat/email/send',{email},anonymous)).status,200);
+  assert.equal(sent.at(-1).purpose,'wechat-binding');
+  assert.equal((await post('/auth/wechat/email/verify',{code:sent.at(-1).code},session+'; '+anonymous)).headers.get('location'),'/settings/wechat');
+  const signup=await post('/auth/wechat/email/verify',{email:'ignored@example.test',code:sent.at(-1).code,return_to:'https://ignored.example.test'},anonymous);
+  assert.equal(signup.headers.get('location'),'/login?return_to='+encodeURIComponent(dest));
+  const signupCookie=take(signup,'oa_user');
+  const newIssue=await post('/issue',{return_to:dest},signupCookie);
+  assert.equal(check(new URL(newIssue.headers.get('location')).searchParams.get('token'),pem,dest,origin),email);
+  assert.equal(app.db.prepare('SELECT count(*) n FROM users').get().n,1);
+  assert.equal((await post('/auth/wechat/email/verify',{code:sent.at(-1).code},anonymous)).headers.get('location'),'/login?return_to=&wechat=expired');
+
+  openId='wechat-new-user';
+  const newScan=await scanStart({});
+  const newFlow=take(await get(newScan.path,newScan.cookie),'oa_wechat');
+  const freshEmail='new-wechat@example.test';
+  assert.equal((await post('/auth/wechat/email/send',{email:'wrong-address@example.test'},newFlow)).status,200);
+  const wrongAddressCode=sent.at(-1).code;
+  assert.equal((await post('/auth/wechat/email/change',{},newFlow)).headers.get('location'),'/auth/wechat/email');
+  assert.equal((await post('/auth/wechat/email/verify',{code:wrongAddressCode},newFlow)).status,400);
+  assert.equal((await post('/auth/wechat/email/send',{email:freshEmail},newFlow)).status,200);
+  assert.equal((await post('/auth/wechat/email/verify',{code:sent.at(-1).code},newFlow)).status,303);
+  assert.equal(app.db.prepare('SELECT count(*) n FROM users').get().n,2);
+  assert.equal(app.db.prepare('SELECT count(*) n FROM wechat_links').get().n,2);
  }finally{await stop();rmSync(dir,{recursive:true,force:true});}
 });

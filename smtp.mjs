@@ -15,7 +15,7 @@ function reader(socket) {
 }
 const clean=x=>{if(typeof x!=='string'||/[\r\n<>]/.test(x))throw Error('Invalid SMTP value');return x;};
 const b64=x=>Buffer.from(x).toString('base64');
-export async function sendMail(config,to,code){
+export async function sendMail(config,to,code,purpose){
   const host=clean(config.host),from=clean(config.from);clean(to);
   if(!host||!from||![465,587].includes(Number(config.port)))throw Error('SMTP requires port 465 or 587');
   let socket,r;
@@ -28,7 +28,10 @@ export async function sendMail(config,to,code){
     if(Number(config.port)===587){await cmd('STARTTLS',[220]);r.detach();socket=tls.connect({socket,servername:host,minVersion:'TLSv1.2'});socket.setTimeout(15000,()=>socket.destroy(Error('SMTP timeout')));r=reader(socket);await new Promise((ok,no)=>{socket.once('secureConnect',ok);socket.once('error',no);});await cmd('EHLO oneauth.local',[250]);}
     if(config.user){await cmd('AUTH LOGIN',[334]);await cmd(b64(config.user),[334]);await cmd(b64(config.password||''),[235]);}
     await cmd('MAIL FROM:<'+from+'>',[250]);await cmd('RCPT TO:<'+to+'>',[250,251]);await cmd('DATA',[354]);
-    await cmd('From: '+from+'\r\nTo: '+to+'\r\nSubject: OneAuth verification code\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nYour OneAuth code: '+code+'\r\nExpires in 5 minutes.\r\n.',[250]);
+    const binding=purpose==='wechat-binding';
+    const subject=binding?'OneAuth WeChat binding code':'OneAuth verification code';
+    const message=binding?'Your OneAuth code for linking a WeChat account: ':'Your OneAuth code: ';
+    await cmd('From: '+from+'\r\nTo: '+to+'\r\nSubject: '+subject+'\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n'+message+code+'\r\nExpires in 5 minutes.\r\n.',[250]);
     await cmd('QUIT',[221]);
   } finally {socket?.destroy();}
 }
