@@ -74,3 +74,11 @@ code{font-size:12px;overflow-wrap:anywhere}
 #resend-otp:disabled{color:#8b9690;cursor:default}
 .login-methods{border-bottom:1px solid #e9ede9;gap:20px}.login-methods a{padding:4px 0 8px;color:#59635f}.login-methods a.selected{color:#176bff;border-bottom:2px solid #176bff;font-weight:650}
 
+.account-row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.account-menu{position:relative;flex:none}
+.account-menu summary.btn{display:grid;place-items:center;width:34px;height:34px;padding:0;border-radius:8px;list-style:none;color:#59635f;font-size:19px}
+.account-menu summary::-webkit-details-marker{display:none}
+.account-menu[open] summary{background:#edf4ff;color:#194897}
+.account-options{position:absolute;right:0;top:calc(100% + 4px);z-index:2;min-width:144px;padding:4px;background:#fff;border:1px solid #dfe4e0;border-radius:8px;box-shadow:0 4px 14px #20252218}
+.account-options .btn{display:flex;justify-content:flex-start;width:100%;height:34px;padding-inline:8px}
+.account-status{color:#194897;background:#edf4ff;border-radius:8px;padding:8px 10px}

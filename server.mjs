@@ -63,6 +63,8 @@ const panel=body=>'<section class="card card-border card-sm panel"><div class="c
 const formStart=(action,cls='stack')=>'<form class="'+cls+'" method="post" action="'+action+'">';
 const field=(title,attrs,cls='')=>'<label class="field '+cls+'">'+title+'<input class="input input-sm" '+attrs+'></label>';
 const primary=title=>'<button class="btn btn-primary btn-block" type="submit">'+title+'</button>';
+const settingsPath='/settings/password';
+const scriptPolicy="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const ghost=title=>'<button class="btn btn-ghost btn-block btn-sm" type="submit">'+title+'</button>';
 function page(title,body,{wide=false,guide=false,kicker='统一身份'}={}){
   return '<!doctype html><html lang="zh-CN" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+esc(title)+' · OneAuth</title><link rel="stylesheet" href="/assets/daisyui.css"><link rel="stylesheet" href="/assets/oneauth.css"></head><body><header class="header"><div class="header-inner"><a class="brand" href="/"><span class="brand-icon" aria-hidden="true"></span>OneAuth</a></div></header><main class="shell'+(wide?' wide':guide?' guide':'')+'"><div class="page-heading">'+(kicker?'<small class="kicker">'+esc(kicker)+'</small>':'')+'<h1>'+esc(title)+'</h1></div><div class="stack">'+body+'</div>'+footer+'</main></body></html>';
@@ -130,9 +132,9 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
   function rate(bucket,limit,period){const t=now();const r=db.prepare('SELECT * FROM rate WHERE bucket=?').get(bucket);if(!r||r.start+period<=t){db.prepare('INSERT INTO rate VALUES(?,?,1) ON CONFLICT(bucket) DO UPDATE SET start=excluded.start,count=1').run(bucket,t);return true}if(r.count>=limit)return false;db.prepare('UPDATE rate SET count=count+1 WHERE bucket=?').run(bucket);return true;}
   const otpDigest=(email,code)=>createHmac('sha256',get('otp_key')).update(email+'\0'+code).digest('hex');
   const loginURL=(target,mode='')=>'/login?return_to='+encodeURIComponent(target)+(mode?'&mode='+mode:'');
-  function completeLogin(res,e,t,secure){
+  function completeLogin(res,e,t,secure,location=loginURL(t)){
     db.prepare('INSERT INTO users VALUES(?,?,?) ON CONFLICT(email) DO UPDATE SET last_login=excluded.last_login').run(e,now(),now());
-    audit(e,'login');return redirect(res,loginURL(t),{'Set-Cookie':cookie('oa_user',createSession(e,'user'),secure,604800)});
+    audit(e,'login');return redirect(res,location,{'Set-Cookie':cookie('oa_user',createSession(e,'user'),secure,604800)});
   }
   const error=(res,msg,status=400)=>send(res,status,page('无法完成',panel('<div class="alert alert-error alert-soft native-alert" role="alert">'+esc(msg)+'</div><a class="btn btn-ghost btn-block" href="/">返回首页</a>')));
   const publicLinks='<div class="links home-links"><a class="link link-hover" href="/llms.txt">Agent 接入</a><a class="link link-hover" href="/guide">第三方接入指南</a></div>';
@@ -146,7 +148,7 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
       primary(otp?'发送验证码':'登录')+'</form>'+
       (otp?'<p class="subtle">验证邮箱时可设置或重置密码。</p>':'<a class="btn btn-ghost btn-block btn-sm" href="'+esc(loginURL(t,'otp'))+'">首次登录 / 忘记密码</a>')),{kicker:''});
   }
-  function historyView(user){
+  function historyView(user,passwordUpdated=false){
     const rows=db.prepare("SELECT target,MAX(at) last_used,MAX(id) last_id FROM audit WHERE email=? AND kind='issued' AND target<>'' GROUP BY target ORDER BY last_id DESC LIMIT 100").all(user.email);
     const links=[];
     for(const row of rows){
@@ -156,14 +158,47 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
         links.push(recentAppLink(address,row.last_used));
       }catch{/* Ignore malformed historical data. */}
     }
-    return page('我的应用',panel('<p class="identity">'+esc(user.email)+'</p><h2>最近授权的应用</h2>'+
-      (links.length?'<ul class="app-history">'+links.join('')+'</ul>':'<p class="subtle">暂无记录</p>')+'<a class="btn btn-ghost btn-block btn-sm" href="/login?mode=otp">设置 / 重置密码</a>'+formStart('/logout')+ghost('退出')+'</form>'+publicLinks),{kicker:''});
+    const menu='<details class="account-menu" id="account-menu"><summary class="btn btn-ghost" aria-label="账号设置" title="账号设置"><span aria-hidden="true">⚙︎</span></summary>'+
+      '<div class="account-options"><a class="btn btn-ghost" href="'+settingsPath+'">设置 / 重置密码</a>'+
+      formStart('/logout')+ghost('退出登录')+'</form></div></details>';
+    return page('我的应用',panel('<div class="account-row"><p class="identity">'+esc(user.email)+'</p>'+menu+'</div>'+
+      (passwordUpdated?'<p class="account-status" role="status">密码已保存。</p>':'')+'<h2>最近授权的应用</h2>'+
+      (links.length?'<ul class="app-history">'+links.join('')+'</ul>':'<p class="subtle">暂无记录</p>')+publicLinks)+
+      '<script src="/assets/account-menu.js" defer></script>',{kicker:''});
   }
-  const otpPage=(e,t,seconds,status=200,notice='')=>page('输入验证码',panel(
+  const codeField=()=>field('验证码','name="code" required pattern="[0-9]{6}" inputmode="numeric" autocomplete="one-time-code"');
+  const resendButton=seconds=>'<button id="resend-otp" data-seconds="'+Math.max(0,Math.min(60,seconds))+'" class="btn btn-ghost btn-block btn-sm" type="submit">重新发送验证码</button>';
+  const otpPage=(e,t,seconds,notice='')=>page('输入验证码',panel(
     '<p class="subtle">'+(notice?esc(notice):'验证码已发送至 <strong class="identity">'+esc(e)+'</strong>，5 分钟有效。')+'</p>'+
-    formStart('/verify')+hidden('email',e)+hidden('return_to',t)+field('验证码','name="code" required pattern="[0-9]{6}" inputmode="numeric" autocomplete="one-time-code"')+field('设置或重置密码（可选）','name="password" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="至少 8 位，留空仅登录"')+primary('登录')+'</form>'+
-    formStart('/otp')+hidden('email',e)+hidden('return_to',t)+'<button id="resend-otp" data-seconds="'+Math.max(0,Math.min(60,seconds))+'" class="btn btn-ghost btn-block btn-sm" type="submit">重新发送验证码</button></form><script src="/assets/otp.js" defer></script>'));
-  const sendOtpPage=(res,e,t,seconds,status=200,notice='')=>send(res,status,otpPage(e,t,seconds,status,notice),'text/html; charset=utf-8',{'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"});
+    formStart('/verify')+hidden('email',e)+hidden('return_to',t)+codeField()+field('设置或重置密码（可选）','name="password" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="至少 8 位，留空仅登录"')+primary('登录')+'</form>'+
+    formStart('/otp')+hidden('email',e)+hidden('return_to',t)+resendButton(seconds)+'</form><script src="/assets/otp.js" defer></script>'));
+  const sendOtpPage=(res,e,t,seconds,status=200,notice='')=>send(res,status,otpPage(e,t,seconds,notice),'text/html; charset=utf-8',{'Content-Security-Policy':scriptPolicy});
+  function sendPasswordSettings(res,user,status=200,notice=''){
+    const otp=db.prepare('SELECT created,expires,tries FROM otp WHERE email=?').get(user.email);
+    const canVerify=otp&&otp.expires>now()&&otp.tries<5;
+    const seconds=otp?Math.max(0,otp.created+60-now()):0;
+    const inputs=canVerify?formStart(settingsPath)+codeField()+
+      field('新密码','name="password" type="password" minlength="8" maxlength="128" required autocomplete="new-password"')+
+      '<p class="subtle">密码长度为 8–128 个字符。</p>'+primary('保存密码')+'</form>':'';
+    const sendForm=formStart(settingsPath+'/send')+(canVerify||seconds?resendButton(seconds):primary('发送验证码'))+'</form>';
+    const body=panel('<p class="identity">'+esc(user.email)+'</p>'+
+      (notice?'<p class="alert alert-error alert-soft native-alert" role="alert">'+esc(notice)+'</p>':'')+
+      '<p class="subtle">'+(canVerify?'输入邮箱验证码和新密码。':'先向当前邮箱发送验证码，验证后即可保存新密码。')+'</p>'+
+      inputs+sendForm+'<a class="btn btn-ghost btn-block btn-sm" href="/">返回我的应用</a>'+
+      (canVerify||seconds?'<script src="/assets/otp.js" defer></script>':''));
+    return send(res,status,page('设置 / 重置密码',body,{kicker:''}),'text/html; charset=utf-8',{'Content-Security-Policy':scriptPolicy});
+  }
+  async function requestOtp(req,e){
+    const cfg=JSON.parse(get('smtp')||'{}');
+    if(!cfg.host)return {status:503,notice:'管理员尚未配置邮件服务'};
+    const prior=db.prepare('SELECT created FROM otp WHERE email=?').get(e);
+    if(prior&&prior.created+60>now())return {status:429,seconds:prior.created+60-now(),notice:'请等待倒计时结束后重发。'};
+    if(!rate('otp-ip:'+req.socket.remoteAddress,30,3600)||!rate('otp-email:'+e,4,600))return {status:429,notice:'发送过于频繁，请稍后再试'};
+    const code=String(randomInt(100000,1000000)),digest=otpDigest(e,code),created=now();
+    db.prepare('INSERT INTO otp(email,digest,expires,created,tries) VALUES(?,?,?,?,0) ON CONFLICT(email) DO UPDATE SET digest=excluded.digest,expires=excluded.expires,created=excluded.created,tries=0').run(e,digest,created+300,created);
+    try{await deliver(cfg,e,code)}catch{db.prepare('DELETE FROM otp WHERE email=? AND digest=?').run(e,digest);return {status:502,notice:'邮件发送失败，请联系管理员'};}
+    return {status:200,seconds:created+60-now()};
+  }
   const adminView=()=>{
     const users=db.prepare('SELECT * FROM users ORDER BY last_login DESC LIMIT 200').all();
     const logs=db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT 200').all();
@@ -193,18 +228,25 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
       if(req.method==='GET'){
         if(Object.hasOwn(assets,p))return send(res,200,assets[p],'text/css; charset=utf-8');
         if(appIcons.has(p))return send(res,200,appIcons.get(p),'image/png');
-        if(p==='/assets/otp.js')return send(res,200,readFileSync(new URL('./public/otp.js',import.meta.url),'utf8'),'text/javascript; charset=utf-8');
+        if(p==='/assets/otp.js'||p==='/assets/account-menu.js')return send(res,200,readFileSync(new URL('./public/'+p.slice('/assets/'.length),import.meta.url),'utf8'),'text/javascript; charset=utf-8');
         if(p==='/llms.txt')return send(res,200,readFileSync(new URL('./llms.txt',import.meta.url),'utf8'),'text/plain; charset=utf-8',{'Access-Control-Allow-Origin':'*'});
         if(p==='/public-key.pem')return send(res,200,pem,'text/plain; charset=utf-8',{'Access-Control-Allow-Origin':'*'});
         if(p==='/.well-known/jwks.json')return send(res,200,JSON.stringify({keys:[{...jwk,kid,alg:'EdDSA',use:'sig'}]}),'application/json',{'Access-Control-Allow-Origin':'*'});
         if(p==='/health')return send(res,200,'{"ok":true}','application/json');
-        if(p==='/'){const user=session(req,'user');return send(res,200,user?historyView(user):page('统一登录',panel('<a class="btn btn-primary btn-block" href="/login">邮箱登录</a>'+publicLinks),{kicker:''}));}
+        if(p==='/'){
+          const user=session(req,'user');
+          if(user)return send(res,200,historyView(user,url.searchParams.get('password')==='updated'),'text/html; charset=utf-8',{'Content-Security-Policy':scriptPolicy});
+          return send(res,200,page('统一登录',panel('<a class="btn btn-primary btn-block" href="/login">邮箱登录</a>'+publicLinks),{kicker:''}));
+        }
+        if(p===settingsPath){
+          const user=session(req,'user');
+          return user?sendPasswordSettings(res,user):redirect(res,'/login');
+        }
         if(p==='/guide')return send(res,200,integrationGuide());
         if(p==='/login'){
           const target=safeTarget(url.searchParams.get('return_to')||''),s=session(req,'user');
-          // Explicit OTP mode also lets an already signed-in user reset their password.
           if(url.searchParams.get('mode')==='otp')return send(res,200,loginView(target,'otp',s?.email||''));
-          if(s&&!target)return send(res,200,historyView(s));
+          if(s&&!target)return send(res,200,historyView(s),'text/html; charset=utf-8',{'Content-Security-Policy':scriptPolicy});
           if(s)return send(res,200,page('已登录',panel('<div><small>当前邮箱</small><p class="identity">'+esc(s.email)+'</p></div>'+(target?'<div class="confirm-box">将向 <strong>'+esc(new URL(target).host)+'</strong> 分享已验证的邮箱身份。</div>'+formStart('/issue')+hidden('return_to',target)+primary('确认并继续')+'</form>':'<p class="subtle">已建立 OneAuth 会话。</p>')+formStart('/logout')+ghost('退出')+'</form>')));
           return send(res,200,loginView(target));
         }
@@ -226,25 +268,34 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
         db.prepare('DELETE FROM rate WHERE bucket=?').run('password-email:'+e);
         return completeLogin(res,e,t,secure);
       }
-      if(p==='/otp'){
-        const e=email(),t=target();if(!emailOK(e))return error(res,'邮箱格式错误');
-        const cfg=JSON.parse(get('smtp')||'{}');if(!cfg.host)return error(res,'管理员尚未配置邮件服务',503);
-        const prior=db.prepare('SELECT created FROM otp WHERE email=?').get(e);if(prior&&prior.created+60>now())return sendOtpPage(res,e,t,prior.created+60-now(),429,'请等待倒计时结束后重发。');
-        if(!rate('otp-ip:'+req.socket.remoteAddress,30,3600)||!rate('otp-email:'+e,4,600))return error(res,'发送过于频繁，请稍后再试',429);
-        const code=String(randomInt(100000,1000000)),digest=otpDigest(e,code),created=now();
-        db.prepare('INSERT INTO otp(email,digest,expires,created,tries) VALUES(?,?,?,?,0) ON CONFLICT(email) DO UPDATE SET digest=excluded.digest,expires=excluded.expires,created=excluded.created,tries=0').run(e,digest,created+300,created);
-        try{await deliver(cfg,e,code)}catch{db.prepare('DELETE FROM otp WHERE email=? AND digest=?').run(e,digest);return error(res,'邮件发送失败，请联系管理员',502)}
-        return sendOtpPage(res,e,t,created+60-now());
+      if(p==='/otp'||p===settingsPath+'/send'){
+        const settings=p!=='/otp';
+        const user=settings?session(req,'user'):null;
+        if(settings&&!user)return error(res,'请先登录',401);
+        const e=user?.email??email(),t=settings?'':target();
+        if(!emailOK(e))return error(res,'邮箱格式错误');
+        const {status,seconds,notice}=await requestOtp(req,e);
+        if(settings)return status===200?redirect(res,settingsPath):sendPasswordSettings(res,user,status,notice);
+        return seconds!==undefined?sendOtpPage(res,e,t,seconds,status,notice):error(res,notice,status);
       }
-      if(p==='/verify'){
-        const e=email(),t=target(),code=f.get('code')||'',password=f.get('password')||'';
-        if(password&&!validPassword(password))return sendOtpPage(res,e,t,Math.max(0,(db.prepare('SELECT created FROM otp WHERE email=?').get(e)?.created||0)+60-now()),400,'密码至少 8 位，最多 128 位，请重新输入验证码和密码。');
-        if(!emailOK(e)||!/^\d{6}$/.test(code))return error(res,'邮箱或验证码格式错误');
-        if(!rate('verify-ip:'+req.socket.remoteAddress,100,600))return error(res,'尝试次数过多',429);
+      if(p==='/verify'||p===settingsPath){
+        const settings=p===settingsPath;
+        const user=settings?session(req,'user'):null;
+        if(settings&&!user)return error(res,'请先登录',401);
+        const e=user?.email??email(),t=settings?'':target(),code=f.get('code')||'',password=f.get('password')||'';
+        const fail=(message,status=400)=>settings?sendPasswordSettings(res,user,status,message):error(res,message,status);
+        if((settings||password)&&!validPassword(password)){
+          const notice='密码至少 8 位，最多 128 位，请重新输入验证码和密码。';
+          if(settings)return fail(notice);
+          const created=db.prepare('SELECT created FROM otp WHERE email=?').get(e)?.created||0;
+          return sendOtpPage(res,e,t,Math.max(0,created+60-now()),400,notice);
+        }
+        if(!emailOK(e)||!/^\d{6}$/.test(code))return fail('邮箱或验证码格式错误');
+        if(!rate('verify-ip:'+req.socket.remoteAddress,100,600))return fail('尝试次数过多',429);
         const r=db.prepare('SELECT * FROM otp WHERE email=?').get(e);
-        if(!r||r.expires<=now()||r.tries>=5)return error(res,'验证码已过期或尝试次数过多');
+        if(!r||r.expires<=now()||r.tries>=5)return fail('验证码已过期或尝试次数过多');
         db.prepare('UPDATE otp SET tries=tries+1 WHERE email=?').run(e);
-        if(!equal(r.digest,otpDigest(e,code)))return error(res,'验证码不正确');
+        if(!equal(r.digest,otpDigest(e,code)))return fail('验证码不正确');
         // Password creation/reset requires a fresh successful email proof.
         const digest=password?passwordHash(password):'';
         db.exec('BEGIN');
@@ -257,7 +308,7 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
           }
           db.exec('COMMIT');
         }catch(err){db.exec('ROLLBACK');throw err}
-        return completeLogin(res,e,t,secure);
+        return completeLogin(res,e,t,secure,settings?'/?password=updated':undefined);
       }
       if(p==='/issue'){
         const s=session(req,'user'),t=target();if(!s)return error(res,'请先登录',401);if(!t)return error(res,'缺少目标网站');
