@@ -56,6 +56,21 @@ code{font-size:12px;overflow-wrap:anywhere}
 .home-links{justify-content:center;gap:16px;font-size:12px}
 .shell.guide{max-width:720px;padding-top:28px}.guide>.stack{gap:14px}.guide .card-body{gap:8px}.guide .step-number{display:inline-block;color:#176bff;font:600 12px/1.3 ui-monospace,monospace;margin-right:4px}.guide pre{background:#f6f7f5;border:1px solid #dfe4e0;border-radius:8px;padding:10px;margin:2px 0;overflow-x:auto;white-space:pre;line-height:1.55}.guide pre code{overflow-wrap:normal}.guide .resource-links{display:flex;flex-wrap:wrap;gap:8px 16px}
 
-.app-history{list-style:none;margin:0;padding:0;border-top:1px solid #e9ede9}.app-history li{border-bottom:1px solid #e9ede9}.app-history a{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;padding:9px 3px;color:#202522}.app-history a:hover{color:#176bff}.app-domain{overflow-wrap:anywhere;font-weight:600}.app-history small{font-size:11px}#resend-otp:disabled{color:#8b9690;cursor:default}
+.app-history{list-style:none;margin:0;padding:0;border-top:1px solid #e9ede9}
+.app-history li{border-bottom:1px solid #e9ede9}
+.app-history a{display:grid;grid-template-columns:32px minmax(0,1fr) auto;gap:10px;align-items:start;padding:11px 3px;color:var(--color-base-content)}
+.app-history a:hover{background:#f6f9ff;text-decoration:none}
+.app-history a:hover .app-name{text-decoration:underline;color:#194897}
+.app-history img,.app-mark{width:32px;height:32px;border-radius:8px}
+.app-history img{display:block;object-fit:contain}
+.app-mark{display:grid;place-items:center;background:#edf4ff;color:#194897;font-weight:650}
+.app-mark-miao{background:#9df000;color:#19222f;font:italic bold 24px/1 Georgia,serif;padding-bottom:2px}
+.app-info{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}
+.app-name{font-size:14px;font-weight:650;line-height:1.35}
+.app-description{font-size:12px;color:#59635f}
+.app-meta{display:flex;align-items:baseline;flex-wrap:wrap;gap:0 8px;color:#59635f;font-size:11px;font-variant-numeric:tabular-nums}
+.app-meta small{font-size:inherit}
+.app-arrow{margin-top:1px;color:#59635f}
+#resend-otp:disabled{color:#8b9690;cursor:default}
 .login-methods{border-bottom:1px solid #e9ede9;gap:20px}.login-methods a{padding:4px 0 8px;color:#59635f}.login-methods a.selected{color:#176bff;border-bottom:2px solid #176bff;font-weight:650}
 

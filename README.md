@@ -77,6 +77,8 @@ HOST=0.0.0.0 PORT=3000 PUBLIC_URL=https://auth.example.com DB_PATH=/data/oneauth
 
 ### oneauth.minapp.xin
 
+两个服务的入口、发布、核对、回滚和持久数据路径见 [OneAuth 与 MIAO 生产部署手册](docs/production-deployment.md)。
+
 [生产站点](https://oneauth.minapp.xin) 的页脚显示 `package.json` 中的版本和当前部署的 Git 提交。将指针悬停在短提交号上可以看到完整 SHA。
 
 生产管理后台 `/admin` 仅接受服务器回环访问。拥有者可通过 SSH 在服务器本机操作后台，使用 `curl --resolve oneauth.minapp.xin:443:127.0.0.1 https://oneauth.minapp.xin/admin` 核对入口。首次对外启用邮件登录前，请修改默认管理员密码并配置 SMTP。

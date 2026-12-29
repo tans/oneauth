@@ -35,6 +35,30 @@ const assets = {
   '/assets/daisyui.css': readFileSync(new URL('./public/daisyui.css',import.meta.url),'utf8'),
   '/assets/oneauth.css': readFileSync(new URL('./public/oneauth.css',import.meta.url),'utf8')
 };
+const appDirectory = new Map([
+  ['https://team.minapp.xin', {name:'Multica', description:'在同一个看板上协调团队与编程 Agent。', icon:'multica'}],
+  ['https://skillhub.minapp.xin', {name:'jie-skills', description:'发现、分享和安装 Agent 技能。', icon:'jie-skills'}],
+  ['https://taibu.minapp.xin', {name:'太卜', description:'八字排盘、紫微斗数与 AI 命理咨询。', icon:'taibu'}],
+  ['https://m.minapp.xin', {name:'MIAO', description:'发布静态网页和文件，生成可分享的链接。', mark:'m'}]
+]);
+const appIcons = new Map([...appDirectory.values()].filter(app=>app.icon).map(({icon})=>[
+  '/assets/app-icons/'+icon+'.png', readFileSync(new URL('./public/app-icons/'+icon+'.png',import.meta.url))
+]));
+
+function recentAppLink(address,lastUsed){
+  const app=appDirectory.get(address.origin);
+  const date=new Date(lastUsed*1000);
+  const time=date.toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
+  const icon=app?.icon
+    ? '<img src="/assets/app-icons/'+esc(app.icon)+'.png" width="32" height="32" alt="">'
+    : '<span class="app-mark'+(app?.mark?' app-mark-miao':'')+'" aria-hidden="true">'+esc(app?.mark??address.hostname[0].toUpperCase())+'</span>';
+  return '<li><a href="'+esc(address.origin+'/')+'" rel="noreferrer">'+icon+'<span class="app-info">'+
+    '<strong class="app-name">'+esc(app?.name??address.host)+'</strong>'+
+    (app?'<span class="app-description">'+esc(app.description)+'</span>':'')+
+    '<span class="app-meta">'+(app?'<small>'+esc(address.host)+'</small>':'')+
+    '<time datetime="'+date.toISOString()+'" title="北京时间">'+esc(time)+'</time></span>'+
+    '</span><span class="app-arrow" aria-hidden="true">↗</span></a></li>';
+}
 const panel=body=>'<section class="card card-border card-sm panel"><div class="card-body">'+body+'</div></section>';
 const formStart=(action,cls='stack')=>'<form class="'+cls+'" method="post" action="'+action+'">';
 const field=(title,attrs,cls='')=>'<label class="field '+cls+'">'+title+'<input class="input input-sm" '+attrs+'></label>';
@@ -62,7 +86,7 @@ const hidden=(name,value)=>'<input type="hidden" name="'+esc(name)+'" value="'+e
 function send(res,status,body,type='text/html; charset=utf-8',additional={}){
   // HTML forms need their same-origin Origin header for the POST check below.
   const referrerPolicy=type.startsWith('text/html')?'same-origin':'no-referrer';
-  res.writeHead(status,{'Content-Type':type,'Cache-Control':'no-store','Referrer-Policy':referrerPolicy,'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https: http://localhost:* http://127.0.0.1:* http://[::1]:*",...additional});
+  res.writeHead(status,{'Content-Type':type,'Cache-Control':'no-store','Referrer-Policy':referrerPolicy,'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https: http://localhost:* http://127.0.0.1:* http://[::1]:*",...additional});
   res.end(body);
 }
 const redirect=(res,to,headers={})=>send(res,303,'','text/plain',{'Location':to,...headers});
@@ -129,8 +153,7 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
       try{
         const address=new URL(safeTarget(row.target));
         if(address.origin!==row.target)continue;
-        const time=new Date(row.last_used*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
-        links.push('<li><a href="'+esc(address.origin+'/')+'" rel="noreferrer"><span class="app-domain">'+esc(address.host)+'</span><small>'+esc(time)+'</small><span aria-hidden="true">↗</span></a></li>');
+        links.push(recentAppLink(address,row.last_used));
       }catch{/* Ignore malformed historical data. */}
     }
     return page('我的应用',panel('<p class="identity">'+esc(user.email)+'</p><h2>最近授权的应用</h2>'+
@@ -169,6 +192,7 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
       if(req.method==='POST'&&req.headers.origin!==issuer)return error(res,'请求来源不匹配',403);
       if(req.method==='GET'){
         if(Object.hasOwn(assets,p))return send(res,200,assets[p],'text/css; charset=utf-8');
+        if(appIcons.has(p))return send(res,200,appIcons.get(p),'image/png');
         if(p==='/assets/otp.js')return send(res,200,readFileSync(new URL('./public/otp.js',import.meta.url),'utf8'),'text/javascript; charset=utf-8');
         if(p==='/llms.txt')return send(res,200,readFileSync(new URL('./llms.txt',import.meta.url),'utf8'),'text/plain; charset=utf-8',{'Access-Control-Allow-Origin':'*'});
         if(p==='/public-key.pem')return send(res,200,pem,'text/plain; charset=utf-8',{'Access-Control-Allow-Origin':'*'});
