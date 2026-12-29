@@ -29,5 +29,30 @@ export async function exchangeWechat(config,code,fetcher=fetch){
   const result=await response.json();
   if(result.errcode||typeof result.access_token!=='string'||!result.access_token||
      typeof result.openid!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(result.openid))throw Error('微信未确认授权');
-  return result.openid;
+  const openid=result.openid;
+  let profile;
+  try{
+    const userinfo=new URL('https://api.weixin.qq.com/sns/userinfo');
+    userinfo.search=new URLSearchParams({access_token:result.access_token,openid,lang:'zh_CN'});
+    const reply=await fetcher(userinfo,{redirect:'error',signal:AbortSignal.timeout(3500)});
+    if(reply.ok){
+      const user=await reply.json();
+      if(!user.errcode&&user.openid===openid){
+        const nickname=typeof user.nickname==='string'?Array.from(user.nickname.trim()).slice(0,80).join(''):'';
+        profile={nickname,avatar:wechatAvatar(user.headimgurl)};
+      }
+    }
+  }catch{/* Profile availability does not change the verified WeChat identity. */}
+  return {openid,profile};
+}
+
+function wechatAvatar(value){
+  if(typeof value!=='string'||value.length>2048)return '';
+  try{
+    const image=new URL(value);
+    if(!['http:','https:'].includes(image.protocol)||image.username||image.password||image.port||
+       !(image.hostname==='qlogo.cn'||image.hostname.endsWith('.qlogo.cn')))return '';
+    image.protocol='https:';
+    return image.href;
+  }catch{return '';}
 }

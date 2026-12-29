@@ -20,7 +20,7 @@ test('zero config, verification, signed handoff and persisted audit',async()=>{
  const close=async()=>{await new Promise(resolve=>A.server.close(resolve));A.db.close()};
  try{
   const home=await get('/');const homeText=await home.text();assert.equal(home.status,200);
-  assert.match(homeText,/data-theme="light"/);assert.match(homeText,/href="\/assets\/daisyui\.css"/);assert.match(homeText,/href="\/assets\/oneauth\.css"/);assert.match(homeText,/btn btn-primary/);assert.match(homeText,/v0\.1\.10/);
+  assert.match(homeText,/data-theme="light"/);assert.match(homeText,/href="\/assets\/daisyui\.css"/);assert.match(homeText,/href="\/assets\/oneauth\.css"/);assert.match(homeText,/btn btn-primary/);assert.match(homeText,/v0\.1\.11/);
   assert.match(home.headers.get('content-security-policy'),/style-src 'self'/);assert(!home.headers.get('content-security-policy').includes('unsafe-inline'));
   assert(!homeText.includes('<script'));assert(!homeText.includes('<style'));
   assert.match(homeText,/href="\/login"/);assert.match(homeText,/href="\/llms.txt"/);assert.match(homeText,/href="\/guide"/);
@@ -132,6 +132,8 @@ test('password enrollment and recovery require email proof; password login persi
   assert.equal(otpOnly.status,303);const existing=take(otpOnly);
   assert.equal(A.db.prepare('SELECT count(*) n FROM user_passwords').get().n,0);
   assert.match(await(await get('/login?mode=otp',existing)).text(),/password-test@example.test/);
+  assert.equal((await post('/otp',{email,return_to:dest})).status,429);
+  A.db.prepare("UPDATE rate SET start=start-61 WHERE bucket=?").run('otp-cooldown:email:'+email);
   const otpSetup=await post('/otp',{email,return_to:dest});assert.match(await otpSetup.text(),/设置或重置密码/);
   const code=sent[1].code;
   assert.equal((await post('/verify',{email,code,password:'short'})).status,400);
@@ -159,20 +161,24 @@ test('password enrollment and recovery require email proof; password login persi
   assert.equal((await post(settings+'/send',{},second,'https://evil.test')).status,403);
   const account=await(await get('/',second)).text();
   assert.match(account,/<details class="account-menu"/);
-  assert.match(account,/href="\/settings\/password"/);
+  assert.match(account,/action="\/settings\/password\/start"/);
+  A.db.prepare("UPDATE rate SET start=start-61 WHERE bucket=?").run('otp-cooldown:email:'+email);
   const settingsStart=await(await get(settings,second)).text();
   assert.match(settingsStart,/<h1>设置 \/ 重置密码<\/h1>/);
   assert.match(settingsStart,/发送验证码/);
   assert.doesNotMatch(settingsStart,/密码登录|验证码登录/);
-  const sentCode=await post(settings+'/send',{email:'ignored@example.test'},second);
+  const sentCode=await post(settings+'/start',{email:'ignored@example.test'},second);
   assert.equal(sentCode.status,303);
   assert.equal(sentCode.headers.get('location'),settings);
   assert.equal(sent[2].e,email);
   assert.equal((await post(settings+'/send',{},second)).status,429);
+  assert.equal((await post(settings+'/start',{},second)).status,303);
+  assert.equal(sent.length,3);
   const settingsCode=await(await get(settings,second)).text();
   assert.match(settingsCode,/name="code" required/);
   assert.match(settingsCode,/name="password"[^>]* required autocomplete="new-password"/);
   assert.match(settingsCode,/保存密码/);
+  assert.match(settingsCode,/id="resend-otp"[^>]* disabled/);
   const resetCode=sent[2].code;
   assert.equal((await post(settings,{code:resetCode},second)).status,400);
   const wrong=await post(settings,{code:resetCode==='111111'?'222222':'111111',password:password2},second);
@@ -198,12 +204,16 @@ test('WeChat server handoff binds a verified email and preserves the original On
  const origin='https://oneauth.example.test';
  const wechat={appId:'wx0000000000000000',appSecret:'0'.repeat(32)};
  const email='wechat-test@example.test',dest='https://miao.example.test/callback?state=demo';
- let exchanges=0,openId='wechat-app-user',app,base;
+ let exchanges=0,openId='wechat-app-user',nickname='微信昵称 & <测试>',app,base;
  const start=async()=>{
   app=createApp({dbPath,publicUrl:origin,wechat,deliver:async(c,e,code,purpose)=>sent.push({e,code,purpose}),
    wechatFetch:async(url,options)=>{
-    exchanges++;
     assert.equal(url.origin,'https://api.weixin.qq.com');
+    if(url.pathname==='/sns/userinfo'){
+     assert.equal(url.searchParams.get('openid'),openId);
+     return Response.json({openid:openId,nickname,headimgurl:'http://thirdwx.qlogo.cn/avatar/demo/132'});
+    }
+    exchanges++;
     assert.equal(url.pathname,'/sns/oauth2/access_token');
     assert.equal(url.searchParams.get('grant_type'),'authorization_code');
     assert.equal(options.redirect,'error');
@@ -243,7 +253,9 @@ test('WeChat server handoff binds a verified email and preserves the original On
   assert.equal(unlinked.headers.get('location'),'/auth/wechat/email');
   assert(!unlinked.headers.getSetCookie().some(cookie=>cookie.startsWith('oa_user=')));
   const bindForm=take(unlinked,'oa_wechat');
-  assert.match(await(await get('/auth/wechat/email',bindForm)).text(),/绑定邮箱/);
+  const firstForm=await(await get('/auth/wechat/email',bindForm)).text();
+  assert.match(firstForm,/绑定邮箱/);
+  assert.match(firstForm,/微信昵称 &amp; &lt;测试&gt;/);
   assert.equal((await get('/auth/wechat/email')).headers.get('location'),'/login?return_to=&wechat=expired');
   assert.equal((await post('/auth/wechat/email/verify',{email,code:'123456'},bindForm)).status,400);
   assert.match((await get(initial.path,initial.cookie)).headers.get('location'),/wechat=retry/);
@@ -258,14 +270,28 @@ test('WeChat server handoff binds a verified email and preserves the original On
   assert.equal(linkedScan.headers.get('location'),'/settings/wechat');
   const flow=take(linkedScan,'oa_wechat');
   assert.equal((await post('/settings/wechat/bind',{code:'123456'},user)).status,409);
-  assert.equal((await post('/settings/wechat/send',{email:'ignored@example.test'},user+'; '+flow)).status,200);
+  assert.equal(sent.length,2);
   assert.equal(sent[1].e,email);
+  const pendingForm=await(await get('/settings/wechat',user+'; '+flow)).text();
+  assert.match(pendingForm,/验证码已发送/);
+  assert.match(pendingForm,/id="resend-otp"[^>]* disabled/);
+  assert.match(pendingForm,/src="https:\/\/thirdwx\.qlogo\.cn\/avatar\/demo\/132"/);
+  assert.equal((await post('/settings/wechat/send',{email:'ignored@example.test'},user+'; '+flow)).status,429);
+  assert.equal(sent.length,2);
   assert.equal((await post('/settings/wechat/bind',{code:sent[1].code==='111111'?'222222':'111111'},user+'; '+flow)).status,400);
   const bind=await post('/settings/wechat/bind',{code:sent[1].code,email:'ignored@example.test'},user+'; '+flow);
   assert.equal(bind.status,303);
   assert.match(await(await get('/settings/wechat',user)).text(),/已绑定/);
   assert.equal(app.db.prepare('SELECT count(*) n FROM wechat_links').get().n,1);
   assert.equal((await post('/settings/wechat/bind',{code:sent[1].code},user+'; '+flow)).status,409);
+  // Bindings from earlier releases can refresh their profile without unlinking.
+  app.db.prepare('DELETE FROM wechat_profiles').run();
+  assert.match(await(await get('/settings/wechat',user)).text(),/未获取微信昵称/);
+  nickname='新微信昵称';
+  const refresh=await scanStart({intent:'link'},user);
+  assert.equal((await get(refresh.path,user+'; '+refresh.cookie)).headers.get('location'),'/settings/wechat');
+  assert.match(await(await get('/settings/wechat',user)).text(),/新微信昵称/);
+  assert.equal(sent.length,2);
 
   await stop();await start();
   const login=await scanStart({return_to:dest});
@@ -278,16 +304,25 @@ test('WeChat server handoff binds a verified email and preserves the original On
   const pem=await(await get('/public-key.pem')).text();
   assert.equal(check(new URL(issue.headers.get('location')).searchParams.get('token'),pem,dest,origin),email);
   assert.equal((await post('/settings/wechat/unlink',{},session)).status,303);
+  assert.equal(app.db.prepare('SELECT count(*) n FROM wechat_profiles').get().n,0);
   const removed=await scanStart({return_to:dest});
   const emailPage=await get(removed.path,removed.cookie);
   assert.equal(emailPage.headers.get('location'),'/auth/wechat/email');
   const anonymous=take(emailPage,'oa_wechat');
   assert.equal((await post('/auth/wechat/email/send',{email},anonymous,'https://foreign.example.test')).status,403);
+  const blocked=await post('/auth/wechat/email/send',{email},anonymous);
+  assert.equal(blocked.status,429);
+  assert.match(await blocked.text(),/id="resend-otp"[^>]* disabled/);
+  assert.equal(sent.length,2);
+  app.db.prepare("UPDATE rate SET start=start-61 WHERE bucket IN (?,?)")
+    .run('otp-cooldown:email:'+email,'otp-cooldown:wechat:'+email);
   assert.equal((await post('/otp',{email})).status,200);
   const genericCode=sent.at(-1).code;
   assert.equal((await post('/auth/wechat/email/verify',{email,code:genericCode},anonymous)).status,400);
   assert.equal((await post('/auth/wechat/email/send',{email},anonymous)).status,200);
   assert.equal(sent.at(-1).purpose,'wechat-binding');
+  const otpForm=await(await get('/auth/wechat/email',anonymous)).text();
+  assert.match(otpForm,/id="resend-otp"[^>]* disabled/);
   assert.equal((await post('/auth/wechat/email/verify',{code:sent.at(-1).code},session+'; '+anonymous)).headers.get('location'),'/settings/wechat');
   const signup=await post('/auth/wechat/email/verify',{email:'ignored@example.test',code:sent.at(-1).code,return_to:'https://ignored.example.test'},anonymous);
   assert.equal(signup.headers.get('location'),'/login?return_to='+encodeURIComponent(dest));
