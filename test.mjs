@@ -20,7 +20,7 @@ test('zero config, verification, signed handoff and persisted audit',async()=>{
  const close=async()=>{await new Promise(resolve=>A.server.close(resolve));A.db.close()};
  try{
   const home=await get('/');const homeText=await home.text();assert.equal(home.status,200);
-  assert.match(homeText,/data-theme="light"/);assert.match(homeText,/href="\/assets\/daisyui\.css"/);assert.match(homeText,/href="\/assets\/oneauth\.css"/);assert.match(homeText,/btn btn-primary/);assert.match(homeText,/v0\.1\.8/);
+  assert.match(homeText,/data-theme="light"/);assert.match(homeText,/href="\/assets\/daisyui\.css"/);assert.match(homeText,/href="\/assets\/oneauth\.css"/);assert.match(homeText,/btn btn-primary/);assert.match(homeText,/v0\.1\.9/);
   assert.match(home.headers.get('content-security-policy'),/style-src 'self'/);assert(!home.headers.get('content-security-policy').includes('unsafe-inline'));
   assert(!homeText.includes('<script'));assert(!homeText.includes('<style'));
   assert.match(homeText,/href="\/login"/);assert.match(homeText,/href="\/llms.txt"/);assert.match(homeText,/href="\/guide"/);
@@ -191,4 +191,90 @@ test('password enrollment and recovery require email proof; password login persi
   assert.match(await(await get('/',resetCookie)).text(),/password-test@example.test/);
   assert.equal(A.db.prepare('SELECT count(*) n FROM users').get().n,1);
  }finally{await close();rmSync(dir,{recursive:true,force:true})}
+});
+
+test('WeChat server handoff binds a verified email and preserves the original OneAuth identity',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'oneauth-wechat-')),dbPath=join(dir,'db.sqlite'),sent=[];
+ const origin='https://oneauth.example.test';
+ const wechat={appId:'wx0000000000000000',appSecret:'0'.repeat(32)};
+ const email='wechat-test@example.test',dest='https://miao.example.test/callback?state=demo';
+ let exchanges=0,app,base;
+ const start=async()=>{
+  app=createApp({dbPath,publicUrl:origin,wechat,deliver:async(c,e,code)=>sent.push({e,code}),
+   wechatFetch:async(url,options)=>{
+    exchanges++;
+    assert.equal(url.origin,'https://api.weixin.qq.com');
+    assert.equal(url.pathname,'/sns/oauth2/access_token');
+    assert.equal(url.searchParams.get('grant_type'),'authorization_code');
+    assert.equal(options.redirect,'error');
+    return Response.json({access_token:'provider-test-token',openid:'wechat-app-user'});
+   }});
+  await new Promise(resolve=>app.server.listen(0,'127.0.0.1',resolve));
+  base='http://127.0.0.1:'+app.server.address().port;
+ };
+ const stop=async()=>{if(!app)return;await new Promise(resolve=>app.server.close(resolve));app.db.close();app=null};
+ const request=(path,options={})=>fetch(base+path,{...options,redirect:'manual'});
+ const get=(path,cookies)=>request(path,{headers:{cookie:cookies??''}});
+ const post=(path,values,cookies,requestOrigin=origin)=>request(path,{method:'POST',headers:{origin:requestOrigin,cookie:cookies??'', 'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams(values)});
+ const take=(res,name)=>res.headers.getSetCookie().find(value=>value.startsWith(name+'=')).split(';')[0];
+ async function scanStart(values,cookies){
+  const start=await post('/auth/wechat/start',values,cookies);
+  assert.equal(start.status,303);
+  const qr=new URL(start.headers.get('location'));
+  assert.equal(qr.origin,'https://open.weixin.qq.com');
+  assert.equal(qr.searchParams.get('scope'),'snsapi_login');
+  const callback=new URL(qr.searchParams.get('redirect_uri'));
+  assert.equal(callback.href,origin+'/auth/wechat/callback');
+  assert(!qr.searchParams.has('secret'));
+  callback.searchParams.set('state',qr.searchParams.get('state'));
+  callback.searchParams.set('code','code-from-provider');
+  return {path:callback.pathname+callback.search,cookie:take(start,'oa_wechat')};
+ }
+ try{
+  await start();
+  assert.match(await(await get('/login')).text(),/微信扫码登录/);
+  assert.equal((await post('/auth/wechat/start',{},'', 'https://foreign.example.test')).status,403);
+  assert.equal((await post('/auth/wechat/start',{intent:'link'})).status,401);
+  const initial=await scanStart({return_to:dest});
+  assert.match((await get(initial.path)).headers.get('location'),/wechat=retry/);
+  assert.match((await get(initial.path+'&state=ignored',initial.cookie)).headers.get('location'),/wechat=retry/);
+  assert.equal(exchanges,0);
+  const unlinked=await get(initial.path,initial.cookie);
+  assert.match(unlinked.headers.get('location'),/wechat=unlinked/);
+  assert(!unlinked.headers.getSetCookie().some(cookie=>cookie.startsWith('oa_user=')));
+  assert.match((await get(initial.path,initial.cookie)).headers.get('location'),/wechat=retry/);
+  assert.equal(exchanges,1);
+
+  const admin=take(await post('/admin/login',{password:'000000'}),'oa_admin');
+  assert.equal((await post('/admin/smtp',{host:'smtp.example.test',port:'465',from:'auth@example.test'},admin)).status,303);
+  assert.equal((await post('/otp',{email})).status,200);
+  const user=take(await post('/verify',{email,code:sent[0].code}),'oa_user');
+  const scan=await scanStart({intent:'link'},user);
+  const linkedScan=await get(scan.path,user+'; '+scan.cookie);
+  assert.equal(linkedScan.headers.get('location'),'/settings/wechat');
+  const flow=take(linkedScan,'oa_wechat');
+  assert.equal((await post('/settings/wechat/bind',{code:'123456'},user)).status,409);
+  assert.equal((await post('/settings/wechat/send',{email:'ignored@example.test'},user+'; '+flow)).status,200);
+  assert.equal(sent[1].e,email);
+  assert.equal((await post('/settings/wechat/bind',{code:sent[1].code==='111111'?'222222':'111111'},user+'; '+flow)).status,400);
+  const bind=await post('/settings/wechat/bind',{code:sent[1].code,email:'ignored@example.test'},user+'; '+flow);
+  assert.equal(bind.status,303);
+  assert.match(await(await get('/settings/wechat',user)).text(),/已绑定/);
+  assert.equal(app.db.prepare('SELECT count(*) n FROM wechat_links').get().n,1);
+  assert.equal((await post('/settings/wechat/bind',{code:sent[1].code},user+'; '+flow)).status,409);
+
+  await stop();await start();
+  const login=await scanStart({return_to:dest});
+  const callback=await get(login.path,login.cookie);
+  assert.equal(callback.headers.get('location'),'/login?return_to='+encodeURIComponent(dest));
+  const session=take(callback,'oa_user');
+  const consent=await get(callback.headers.get('location'),session);
+  assert.match(await consent.text(),/确认并继续/);
+  const issue=await post('/issue',{return_to:dest},session);
+  const pem=await(await get('/public-key.pem')).text();
+  assert.equal(check(new URL(issue.headers.get('location')).searchParams.get('token'),pem,dest,origin),email);
+  assert.equal((await post('/settings/wechat/unlink',{},session)).status,303);
+  const removed=await scanStart({});
+  assert.match((await get(removed.path,removed.cookie)).headers.get('location'),/wechat=unlinked/);
+ }finally{await stop();rmSync(dir,{recursive:true,force:true});}
 });

@@ -5,6 +5,7 @@ import { mkdirSync, chmodSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { sendMail } from './smtp.mjs';
+import { authorizeWechat, exchangeWechat, loadWechatCredentials } from './wechat.mjs';
 import packageInfo from './package.json' with { type: 'json' };
 
 const revision = process.env.ONEAUTH_REVISION || '';
@@ -64,6 +65,17 @@ const formStart=(action,cls='stack')=>'<form class="'+cls+'" method="post" actio
 const field=(title,attrs,cls='')=>'<label class="field '+cls+'">'+title+'<input class="input input-sm" '+attrs+'></label>';
 const primary=title=>'<button class="btn btn-primary btn-block" type="submit">'+title+'</button>';
 const settingsPath='/settings/password';
+const wechatSettings='/settings/wechat';
+const wechatStart='/auth/wechat/start';
+const wechatCallback='/auth/wechat/callback';
+const wechatCookie='oa_wechat';
+const wechatDuration=600;
+const wechatNotices={
+  unlinked:'该微信还未绑定。请先用邮箱登录，再从账号设置中绑定微信。',
+  retry:'微信授权未完成，请重新扫码。',
+  account:'当前邮箱会话已更换，请重新开始。',
+  taken:'该微信已绑定到另一个 OneAuth 账号。'
+};
 const scriptPolicy="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const ghost=title=>'<button class="btn btn-ghost btn-block btn-sm" type="submit">'+title+'</button>';
 function page(title,body,{wide=false,guide=false,kicker='统一身份'}={}){
@@ -96,8 +108,9 @@ async function form(req){if(!req.headers['content-type']?.startsWith('applicatio
 const cookie=(name,value,secure,age)=>name+'='+value+'; HttpOnly; SameSite=Lax; Path=/; Max-Age='+age+(secure?'; Secure':'');
 function readCookie(req,name){return (req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(name+'='))?.slice(name.length+1)||''}
 
-export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sendMail,initialAdminPassword=process.env.ONEAUTH_ADMIN_PASSWORD||''}={}){
+export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sendMail,initialAdminPassword=process.env.ONEAUTH_ADMIN_PASSWORD||'',wechat=null,wechatFetch=fetch}={}){
   if(publicUrl){const u=new URL(publicUrl);if(u.origin!==publicUrl||!(u.protocol==='https:'||(u.protocol==='http:'&&loopback(u.hostname))))throw Error('PUBLIC_URL must be an HTTPS origin or loopback HTTP origin');}
+  if(wechat&&!publicUrl)throw Error('微信扫码登录需要固定的 PUBLIC_URL');
   if(dbPath!==':memory:'){mkdirSync(path.dirname(dbPath),{recursive:true,mode:0o700});}
   const db=new DatabaseSync(dbPath);
   if(dbPath!==':memory:')chmodSync(dbPath,0o600);
@@ -109,7 +122,9 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
   CREATE TABLE IF NOT EXISTS sessions(digest TEXT PRIMARY KEY,email TEXT NOT NULL,role TEXT NOT NULL,expires INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, email TEXT NOT NULL, kind TEXT NOT NULL,target TEXT NOT NULL,at INTEGER NOT NULL);
   CREATE INDEX IF NOT EXISTS audit_email_kind_target ON audit(email,kind,target);
-  CREATE TABLE IF NOT EXISTS rate(bucket TEXT PRIMARY KEY, start INTEGER NOT NULL,count INTEGER NOT NULL);`);
+  CREATE TABLE IF NOT EXISTS rate(bucket TEXT PRIMARY KEY, start INTEGER NOT NULL,count INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS wechat_links(app_id TEXT NOT NULL, subject TEXT NOT NULL, email TEXT NOT NULL,
+    PRIMARY KEY(app_id,subject), UNIQUE(app_id,email));`);
   const get=k=>db.prepare('SELECT v FROM config WHERE k=?').get(k)?.v;
   const set=(k,v)=>db.prepare('INSERT INTO config VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v').run(k,v);
   if(!get('private_key')){const {privateKey,publicKey}=generateKeyPairSync('ed25519');set('private_key',privateKey.export({format:'pem',type:'pkcs8'}));set('public_key',publicKey.export({format:'pem',type:'spki'}));}
@@ -132,11 +147,54 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
   function rate(bucket,limit,period){const t=now();const r=db.prepare('SELECT * FROM rate WHERE bucket=?').get(bucket);if(!r||r.start+period<=t){db.prepare('INSERT INTO rate VALUES(?,?,1) ON CONFLICT(bucket) DO UPDATE SET start=excluded.start,count=1').run(bucket,t);return true}if(r.count>=limit)return false;db.prepare('UPDATE rate SET count=count+1 WHERE bucket=?').run(bucket);return true;}
   const otpDigest=(email,code)=>createHmac('sha256',get('otp_key')).update(email+'\0'+code).digest('hex');
   const loginURL=(target,mode='')=>'/login?return_to='+encodeURIComponent(target)+(mode?'&mode='+mode:'');
-  function completeLogin(res,e,t,secure,location=loginURL(t)){
+  function completeLogin(res,e,t,secure,location=loginURL(t),additionalCookies=[]){
     db.prepare('INSERT INTO users VALUES(?,?,?) ON CONFLICT(email) DO UPDATE SET last_login=excluded.last_login').run(e,now(),now());
-    audit(e,'login');return redirect(res,location,{'Set-Cookie':cookie('oa_user',createSession(e,'user'),secure,604800)});
+    audit(e,'login');return redirect(res,location,{'Set-Cookie':[cookie('oa_user',createSession(e,'user'),secure,604800),...additionalCookies]});
   }
   const error=(res,msg,status=400)=>send(res,status,page('无法完成',panel('<div class="alert alert-error alert-soft native-alert" role="alert">'+esc(msg)+'</div><a class="btn btn-ghost btn-block" href="/">返回首页</a>')));
+  const wechatFlows=new Map();
+  const wechatLinkFor=email=>db.prepare('SELECT subject FROM wechat_links WHERE app_id=? AND email=?').get(wechat.appId,email);
+  const wechatOwner=subject=>db.prepare('SELECT email FROM wechat_links WHERE app_id=? AND subject=?').get(wechat.appId,subject)?.email;
+  function wechatButton(target,linking=false){
+    return formStart(wechatStart)+hidden('return_to',target)+
+      (linking?hidden('intent','link')+primary('前往微信扫码'):ghost('微信扫码登录'))+'</form>';
+  }
+  function pendingLink(req,user){
+    const browser=readCookie(req,wechatCookie),flow=wechatFlows.get(browser);
+    if(flow?.subject&&flow.expires>now()&&flow.session===user.digest)return {browser,subject:flow.subject};
+  }
+  function startWechat(req,res,user,target,linking,secure){
+    for(const [browser,flow] of wechatFlows)if(flow.expires<=now())wechatFlows.delete(browser);
+    if(wechatFlows.size>=1000||!rate('wechat-start:'+req.socket.remoteAddress,120,600))return error(res,'扫码请求较多，请稍后再试',429);
+    wechatFlows.delete(readCookie(req,wechatCookie));
+    const browser=rand(),state=randomBytes(24).toString('hex');
+    wechatFlows.set(browser,{state,expires:now()+wechatDuration,target,session:linking?user.digest:null});
+    return redirect(res,authorizeWechat(wechat.appId,publicUrl+wechatCallback,state),{'Set-Cookie':cookie(wechatCookie,browser,secure,wechatDuration)});
+  }
+  async function finishWechat(req,res,url,secure){
+    const browser=readCookie(req,wechatCookie),flow=wechatFlows.get(browser);
+    const clear={'Set-Cookie':cookie(wechatCookie,'',secure,0)};
+    const restart=()=>redirect(res,loginURL('')+'&wechat=retry');
+    const states=url.searchParams.getAll('state'),codes=url.searchParams.getAll('code');
+    if(!flow?.state||flow.expires<=now()||states.length!==1||!equal(flow.state,states[0]))return restart();
+    wechatFlows.delete(browser);
+    const back=(notice)=>redirect(res,flow.session?wechatSettings+'?wechat='+notice:loginURL(flow.target)+'&wechat='+notice,clear);
+    if(codes.length!==1||!/^[A-Za-z0-9_-]{1,256}$/.test(codes[0]))return back('retry');
+    if(flow.session&&session(req,'user')?.digest!==flow.session)return back('account');
+    let subject;
+    try{subject=hash(await exchangeWechat(wechat,codes[0],wechatFetch));}catch{return back('retry');}
+    const user=session(req,'user'),owner=wechatOwner(subject);
+    if(flow.session){
+      if(user?.digest!==flow.session)return back('account');
+      if(owner&&owner!==user.email)return back('taken');
+      const pending=rand();
+      wechatFlows.set(pending,{subject,session:flow.session,expires:now()+wechatDuration});
+      return redirect(res,wechatSettings,{'Set-Cookie':cookie(wechatCookie,pending,secure,wechatDuration)});
+    }
+    if(!owner)return back('unlinked');
+    if(user&&user.email!==owner)return back('account');
+    return completeLogin(res,owner,flow.target,secure,loginURL(flow.target),[clear['Set-Cookie']]);
+  }
   const publicLinks='<div class="links home-links"><a class="link link-hover" href="/llms.txt">Agent 接入</a><a class="link link-hover" href="/guide">第三方接入指南</a></div>';
   function loginView(t,mode='password',e='',notice=''){
     const otp=mode==='otp';
@@ -145,7 +203,7 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
       (notice?'<div class="alert alert-error alert-soft native-alert" role="alert">'+esc(notice)+'</div>':'')+
       formStart(otp?'/otp':'/password/login')+hidden('return_to',t)+field('邮箱','name="email" type="email" required autocomplete="username" value="'+esc(e)+'"')+
       (otp?'':field('密码','name="password" type="password" required maxlength="128" autocomplete="current-password"'))+
-      primary(otp?'发送验证码':'登录')+'</form>'+
+      primary(otp?'发送验证码':'登录')+'</form>'+(wechat?wechatButton(t):'')+
       (otp?'<p class="subtle">验证邮箱时可设置或重置密码。</p>':'<a class="btn btn-ghost btn-block btn-sm" href="'+esc(loginURL(t,'otp'))+'">首次登录 / 忘记密码</a>')),{kicker:''});
   }
   function historyView(user,passwordUpdated=false){
@@ -160,7 +218,7 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
     }
     const menu='<details class="account-menu" id="account-menu"><summary class="btn btn-ghost" aria-label="账号设置" title="账号设置"><span aria-hidden="true">⚙︎</span></summary>'+
       '<div class="account-options"><a class="btn btn-ghost" href="'+settingsPath+'">设置 / 重置密码</a>'+
-      formStart('/logout')+ghost('退出登录')+'</form></div></details>';
+      (wechat?'<a class="btn btn-ghost" href="'+wechatSettings+'">微信登录设置</a>':'')+formStart('/logout')+ghost('退出登录')+'</form></div></details>';
     return page('我的应用',panel('<div class="account-row"><p class="identity">'+esc(user.email)+'</p>'+menu+'</div>'+
       (passwordUpdated?'<p class="account-status" role="status">密码已保存。</p>':'')+'<h2>最近授权的应用</h2>'+
       (links.length?'<ul class="app-history">'+links.join('')+'</ul>':'<p class="subtle">暂无记录</p>')+publicLinks)+
@@ -187,6 +245,27 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
       inputs+sendForm+'<a class="btn btn-ghost btn-block btn-sm" href="/">返回我的应用</a>'+
       (canVerify||seconds?'<script src="/assets/otp.js" defer></script>':''));
     return send(res,status,page('设置 / 重置密码',body,{kicker:''}),'text/html; charset=utf-8',{'Content-Security-Policy':scriptPolicy});
+  }
+  function sendWechatSettings(req,res,user,status=200,notice=''){
+    const linked=wechatLinkFor(user.email),pending=pendingLink(req,user);
+    const content=linked
+      ? '<p>微信登录已绑定到当前邮箱。</p>'+formStart(wechatSettings+'/unlink')+ghost('解除绑定')+'</form>'
+      : pending
+        ? '<p>扫码已完成。请验证当前邮箱，再确认绑定。</p>'+
+          formStart(wechatSettings+'/send')+ghost('发送邮箱验证码')+'</form>'+
+          formStart(wechatSettings+'/bind')+codeField()+primary('验证并绑定')+'</form>'
+        : '<p>绑定后可用微信登录这个 OneAuth 账号。</p>'+wechatButton('',true);
+    return send(res,status,page('微信登录设置',panel('<p class="identity">'+esc(user.email)+'</p>'+
+      (notice?(status===200?'<p role="status" class="account-status">':'<p role="alert" class="alert alert-error alert-soft native-alert">')+esc(notice)+'</p>':'')+
+      content+'<a class="btn btn-ghost btn-block btn-sm" href="/">返回我的应用</a>'),{kicker:''}));
+  }
+  function checkOtp(req,e,code){
+    if(!emailOK(e)||!/^\d{6}$/.test(code))return {status:400,notice:'邮箱或验证码格式错误'};
+    if(!rate('verify-ip:'+req.socket.remoteAddress,100,600))return {status:429,notice:'尝试次数过多'};
+    const otp=db.prepare('SELECT * FROM otp WHERE email=?').get(e);
+    if(!otp||otp.expires<=now()||otp.tries>=5)return {status:400,notice:'验证码已过期或尝试次数过多'};
+    db.prepare('UPDATE otp SET tries=tries+1 WHERE email=?').run(e);
+    if(!equal(otp.digest,otpDigest(e,code)))return {status:400,notice:'验证码不正确'};
   }
   async function requestOtp(req,e){
     const cfg=JSON.parse(get('smtp')||'{}');
@@ -236,19 +315,29 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
         if(p==='/'){
           const user=session(req,'user');
           if(user)return send(res,200,historyView(user,url.searchParams.get('password')==='updated'),'text/html; charset=utf-8',{'Content-Security-Policy':scriptPolicy});
-          return send(res,200,page('统一登录',panel('<a class="btn btn-primary btn-block" href="/login">邮箱登录</a>'+publicLinks),{kicker:''}));
+          return send(res,200,page('统一登录',panel('<a class="btn btn-primary btn-block" href="/login">邮箱登录</a>'+(wechat?wechatButton(''):'')+publicLinks),{kicker:''}));
         }
         if(p===settingsPath){
           const user=session(req,'user');
           return user?sendPasswordSettings(res,user):redirect(res,'/login');
         }
+        if(wechat&&p===wechatCallback){
+          try{return await finishWechat(req,res,url,secure);}catch{return redirect(res,loginURL('')+'&wechat=retry');}
+        }
+        if(wechat&&p===wechatSettings){
+          const user=session(req,'user');
+          if(!user)return redirect(res,'/login');
+          const notice=url.searchParams.get('wechat');
+          return sendWechatSettings(req,res,user,200,Object.hasOwn(wechatNotices,notice)?wechatNotices[notice]:'');
+        }
         if(p==='/guide')return send(res,200,integrationGuide());
         if(p==='/login'){
           const target=safeTarget(url.searchParams.get('return_to')||''),s=session(req,'user');
-          if(url.searchParams.get('mode')==='otp')return send(res,200,loginView(target,'otp',s?.email||''));
+          const code=url.searchParams.get('wechat'),notice=wechat&&Object.hasOwn(wechatNotices,code)?wechatNotices[code]:'';
+          if(url.searchParams.get('mode')==='otp')return send(res,200,loginView(target,'otp',s?.email||'',notice));
           if(s&&!target)return send(res,200,historyView(s),'text/html; charset=utf-8',{'Content-Security-Policy':scriptPolicy});
           if(s)return send(res,200,page('已登录',panel('<div><small>当前邮箱</small><p class="identity">'+esc(s.email)+'</p></div>'+(target?'<div class="confirm-box">将向 <strong>'+esc(new URL(target).host)+'</strong> 分享已验证的邮箱身份。</div>'+formStart('/issue')+hidden('return_to',target)+primary('确认并继续')+'</form>':'<p class="subtle">已建立 OneAuth 会话。</p>')+formStart('/logout')+ghost('退出')+'</form>')));
-          return send(res,200,loginView(target));
+          return send(res,200,loginView(target,'password','',notice));
         }
         if(p==='/admin'){
           if(session(req,'admin'))return send(res,200,adminView());
@@ -258,6 +347,39 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
       }
       if(req.method!=='POST')return error(res,'不支持此方法',405);
       const f=await form(req),target=()=>safeTarget(f.get('return_to')||''),email=()=>String(f.get('email')||'').trim().toLowerCase();
+      if(wechat&&p===wechatStart){
+        const linking=f.get('intent')==='link',user=session(req,'user');
+        if(linking&&!user)return error(res,'请先登录',401);
+        if(linking&&wechatLinkFor(user.email))return redirect(res,wechatSettings);
+        return startWechat(req,res,user,linking?'':target(),linking,secure);
+      }
+      if(wechat&&[wechatSettings+'/send',wechatSettings+'/bind',wechatSettings+'/unlink'].includes(p)){
+        const user=session(req,'user');
+        if(!user)return error(res,'请先登录',401);
+        if(p===wechatSettings+'/unlink'){
+          db.prepare('DELETE FROM wechat_links WHERE app_id=? AND email=?').run(wechat.appId,user.email);
+          return redirect(res,wechatSettings);
+        }
+        const pending=pendingLink(req,user);
+        if(!pending)return sendWechatSettings(req,res,user,409,'请重新扫码，再验证邮箱。');
+        if(p===wechatSettings+'/send'){
+          const result=await requestOtp(req,user.email);
+          return sendWechatSettings(req,res,user,result.status,result.notice??'验证码已发送，5 分钟内有效。');
+        }
+        const problem=checkOtp(req,user.email,f.get('code')||'');
+        if(problem)return sendWechatSettings(req,res,user,problem.status,problem.notice);
+        db.exec('BEGIN');
+        let inserted;
+        try{
+          inserted=db.prepare('INSERT INTO wechat_links(app_id,subject,email) VALUES(?,?,?) ON CONFLICT DO NOTHING')
+            .run(wechat.appId,pending.subject,user.email);
+          if(inserted.changes)db.prepare('DELETE FROM otp WHERE email=?').run(user.email);
+          db.exec('COMMIT');
+        }catch(err){db.exec('ROLLBACK');throw err;}
+        if(!inserted.changes)return sendWechatSettings(req,res,user,409,'该微信或当前邮箱已有绑定，请检查现有绑定。');
+        wechatFlows.delete(pending.browser);
+        return redirect(res,wechatSettings,{'Set-Cookie':cookie(wechatCookie,'',secure,0)});
+      }
       if(p==='/password/login'){
         const e=email(),t=target(),password=f.get('password')||'';
         if(!emailOK(e)||!password||password.length>128||Buffer.byteLength(password)>512)return send(res,400,loginView(t,'password',e,'请输入正确的邮箱和密码'));
@@ -290,12 +412,8 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
           const created=db.prepare('SELECT created FROM otp WHERE email=?').get(e)?.created||0;
           return sendOtpPage(res,e,t,Math.max(0,created+60-now()),400,notice);
         }
-        if(!emailOK(e)||!/^\d{6}$/.test(code))return fail('邮箱或验证码格式错误');
-        if(!rate('verify-ip:'+req.socket.remoteAddress,100,600))return fail('尝试次数过多',429);
-        const r=db.prepare('SELECT * FROM otp WHERE email=?').get(e);
-        if(!r||r.expires<=now()||r.tries>=5)return fail('验证码已过期或尝试次数过多');
-        db.prepare('UPDATE otp SET tries=tries+1 WHERE email=?').run(e);
-        if(!equal(r.digest,otpDigest(e,code)))return fail('验证码不正确');
+        const problem=checkOtp(req,e,code);
+        if(problem)return fail(problem.notice,problem.status);
         // Password creation/reset requires a fresh successful email proof.
         const digest=password?passwordHash(password):'';
         db.exec('BEGIN');
@@ -347,7 +465,7 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const host=process.env.HOST||'127.0.0.1',publicUrl=process.env.PUBLIC_URL||'';
  if(!['127.0.0.1','localhost','::1'].includes(host)&&!publicUrl.startsWith('https://'))throw Error('公网监听须配置 HTTPS PUBLIC_URL');
- const {server}=createApp({dbPath:process.env.DB_PATH||'data/oneauth.sqlite',publicUrl});
+ const {server}=createApp({dbPath:process.env.DB_PATH||'data/oneauth.sqlite',publicUrl,wechat:loadWechatCredentials()});
  server.listen(Number(process.env.PORT||3000),host,()=>console.log('OneAuth listening: '+(publicUrl||'http://'+host+':'+server.address().port)));
 }
 

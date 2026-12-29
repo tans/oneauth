@@ -18,6 +18,17 @@ npm start
 
 默认展示邮箱＋密码登录，也可以切换到验证码登录。首次使用或忘记密码时，选择验证码登录，在输入收到的验证码时填写可选的新密码（8–128 位）；留空仍可仅用验证码登录。登录后，在「我的应用」的账号齿轮菜单选择「设置 / 重置密码」，向当前邮箱发送验证码，再输入验证码和新密码。密码以随机盐和 scrypt 摘要保存，验证邮箱后才能设置或重置，不存明文。重置后旧 OneAuth 用户会话失效，第三方应用自身的会话不受影响。原有邮箱账号和第三方接入无需迁移。
 
+## 微信网站扫码登录
+
+启用后，登录页显示「微信扫码登录」。已有邮箱账号可在「我的应用 → 齿轮 → 微信登录设置」扫码并验证邮箱，完成绑定后可用同一个微信登录原账号。当前微信与邮箱的绑定可在同一页面解除。接入方收到的邮箱身份保持原样。
+
+在微信开放平台网站应用的微信登录设置中填授权回调域 `oneauth.minapp.xin`。应用实际回调为 `https://oneauth.minapp.xin/auth/wechat/callback`。生产配置步骤如下。
+
+1. 在服务器上以 root 创建 `/etc/oneauth/wechat.json`，权限设为 `0600`，键名为 `appId` 和 `appSecret`。凭据保存在服务器，不写入 Git。
+2. 将 `deploy/oneauth-wechat.conf` 安装到 `/etc/systemd/system/oneauth.service.d/wechat.conf`，执行 `systemctl daemon-reload`，确认反代对微信回调禁记日志后再部署应用或重启服务。未加载微信凭据时，网页只显示邮箱入口。
+3. OpenResty 对 `/auth/wechat/callback` 使用精确匹配并关闭访问日志，避免保存授权码或 state。部署后在浏览器用微信扫码，再确认 OneAuth 已返回原邮箱账号。
+
+
 ## UI
 
 紧凑浅色视觉规范见 [design.md](design.md)。DaisyUI 5.7.0 MIT 所需编译组件随应用同源发布，项目主题在 `public/oneauth.css`。不需要前端构建或 CDN。
