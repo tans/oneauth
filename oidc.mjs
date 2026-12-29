@@ -33,6 +33,7 @@ export function createOidc({db,get,set,session,readCookie,cookie,send,redirect,f
   CREATE TABLE IF NOT EXISTS oidc_codes(digest TEXT PRIMARY KEY,client TEXT NOT NULL,target TEXT NOT NULL,email TEXT NOT NULL,sub TEXT NOT NULL,nonce TEXT NOT NULL,scope TEXT NOT NULL,challenge TEXT NOT NULL,expires INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS oidc_access(digest TEXT PRIMARY KEY,client TEXT NOT NULL,email TEXT NOT NULL,sub TEXT NOT NULL,scope TEXT NOT NULL,expires INTEGER NOT NULL);
   `);
+  if(!db.prepare('PRAGMA table_info(oidc_clients)').all().some(c=>c.name==='require_email'))db.exec('ALTER TABLE oidc_clients ADD COLUMN require_email INTEGER NOT NULL DEFAULT 1');
   const ck='oa_oidc_browser';
   const client=id=>db.prepare('SELECT * FROM oidc_clients WHERE id=?').get(id);
   const active=id=>{const c=client(id);return c?.enabled===1?c:null;};
@@ -61,8 +62,8 @@ export function createOidc({db,get,set,session,readCookie,cookie,send,redirect,f
   }
   function profile(email,sub,scope){
     const allowed=new Set(scope.split(' ')),data={sub};
-    if(allowed.has('email'))Object.assign(data,{email,email_verified:true});
-    if(allowed.has('profile'))Object.assign(data,{name:email.split('@')[0],preferred_username:email.split('@')[0]});
+    if(email&&allowed.has('email'))Object.assign(data,{email,email_verified:true});
+    if(allowed.has('profile'))Object.assign(data,{name:email?email.split('@')[0]:'微信用户',preferred_username:email?email.split('@')[0]:'user_'+sub.slice(0,12)});
     return data;
   }
   function discovery(issuer){return {issuer,authorization_endpoint:issuer+'/oidc/authorize',token_endpoint:issuer+'/oidc/token',userinfo_endpoint:issuer+'/oidc/userinfo',jwks_uri:issuer+'/oidc/jwks.json',scopes_supported:scopesSupported,response_types_supported:['code'],response_modes_supported:['query'],grant_types_supported:['authorization_code'],subject_types_supported:['public'],id_token_signing_alg_values_supported:['RS256'],token_endpoint_auth_methods_supported:['client_secret_basic','client_secret_post'],code_challenge_methods_supported:['S256'],claims_supported:['iss','sub','aud','exp','iat','nonce','at_hash','email','email_verified','name','preferred_username'],request_parameter_supported:false,request_uri_parameter_supported:false,claims_parameter_supported:false};}
@@ -91,28 +92,31 @@ export function createOidc({db,get,set,session,readCookie,cookie,send,redirect,f
     return redirect(res,session(req,'user')?continuation:loginURL(continuation),{'Set-Cookie':cookie(ck,browser,secure,600)});
   }
   const flowFor=(req,id)=>tokenShape(id)&&tokenShape(readCookie(req,ck))?db.prepare('SELECT * FROM oidc_requests WHERE digest=? AND browser=? AND expires>?').get(hash(id),hash(readCookie(req,ck)),now()):null;
+  function requiresEmail(req,id){const flow=flowFor(req,id),c=flow&&active(flow.client);return !c||c.require_email!==0;}
   function consentView(req,res,url,issuer){
     const id=url.searchParams.get('request'),flow=flowFor(req,id),c=flow&&active(flow.client);
     if(url.searchParams.getAll('request').length!==1||!flow||!c)return error(res,'OIDC 请求已失效，请返回原应用重新登录',400);
     const user=session(req,'user');
     if(!user)return redirect(res,loginURL(issuer+'/oidc/continue?request='+id));
-    return send(res,200,page('应用授权',panel('<p class="identity">'+esc(user.email)+'</p><div class="confirm-box">允许 <strong>'+esc(c.name)+'</strong>（'+esc(new URL(flow.target).host)+'）获取你的身份'+(flow.scope.includes('email')?'及已验证邮箱':'')+'？</div>'+
+    if(c.require_email&&!user.email)return redirect(res,'/bind-email?return_to='+encodeURIComponent(issuer+'/oidc/continue?request='+id));
+    return send(res,200,page('应用授权',panel('<p class="identity">'+esc(user.email||'微信账号（未绑定邮箱）')+'</p><div class="confirm-box">允许 <strong>'+esc(c.name)+'</strong>（'+esc(new URL(flow.target).host)+'）获取你的身份'+(user.email&&flow.scope.includes('email')?'及已验证邮箱':'')+'？</div>'+
       formStart('/oidc/consent')+hidden('request',id)+hidden('decision','allow')+primary('确认并继续')+'</form>'+
       formStart('/oidc/consent')+hidden('request',id)+hidden('decision','deny')+ghost('取消')+'</form>')));
   }
   async function consent(req,res,issuer){
     const f=await form(req),id=f.get('request'),decision=f.get('decision'),user=session(req,'user'),flow=flowFor(req,id);
     if(!single(f)||!user||!flow||!active(flow.client)||!['allow','deny'].includes(decision))return error(res,'OIDC 授权已失效，请重新开始',401);
-    if(!rate('oidc-consent:'+user.email,100,600))return error(res,'授权过于频繁',429);
+    if(decision==='allow'&&requiresEmail(req,id)&&!user.email)return error(res,'此应用需要已验证邮箱，请先绑定邮箱',403);
+    if(!rate('oidc-consent:'+user.account_id,100,600))return error(res,'授权过于频繁',429);
     db.exec('BEGIN IMMEDIATE');
     let code;
     try{
       if(!db.prepare('DELETE FROM oidc_requests WHERE digest=? AND browser=? AND expires>?').run(hash(id),hash(readCookie(req,ck)),now()).changes)throw Error('used');
       if(decision==='allow'){
-        db.prepare('INSERT OR IGNORE INTO oidc_subjects(email,sub) VALUES(?,?)').run(user.email,rand());
-        const sub=db.prepare('SELECT sub FROM oidc_subjects WHERE email=?').get(user.email).sub;
+        const sub=user.account_id;
+        if(user.email)db.prepare('INSERT OR IGNORE INTO oidc_subjects(email,sub) VALUES(?,?)').run(user.email,sub);
         code=rand();db.prepare('INSERT INTO oidc_codes VALUES(?,?,?,?,?,?,?,?,?)').run(hash(code),flow.client,flow.target,user.email,sub,flow.nonce,flow.scope,flow.challenge,now()+120);
-        audit(user.email,'issued',new URL(flow.target).origin);
+        audit(user.email,'issued',new URL(flow.target).origin,sub);
       }
       db.exec('COMMIT');
     }catch(e){db.exec('ROLLBACK');throw e;}
@@ -181,14 +185,15 @@ export function createOidc({db,get,set,session,readCookie,cookie,send,redirect,f
     return error(res,'OIDC 接口或方法不存在',404);
   }
   const panelFor=base=>{
-    const rows=db.prepare('SELECT id,name,redirects,enabled FROM oidc_clients ORDER BY created DESC,id').all();
+    const rows=db.prepare('SELECT id,name,redirects,enabled,require_email FROM oidc_clients ORDER BY created DESC,id').all();
     const confirmation='<label><input type="checkbox" name="confirm" value="yes" required> 确认操作（会使旧授权失效）</label>';
     return panel('<h2>OIDC 应用</h2><p class="subtle">为 NewAPI 等标准 OIDC 客户端登记精确回调地址。<a href="/.well-known/openid-configuration">Discovery</a> · <a href="/guide#oidc">接入指南</a></p>'+
       formStart(base+'/oidc/create')+field('客户端 ID（例如 newapi）','name="client_id" required pattern="[a-z][a-z0-9_-]{1,63}" maxlength="64"')+
       field('应用名称','name="name" required maxlength="80"')+field('回调地址（完整 URL）','name="redirect_uri" type="url" required maxlength="2048"')+
-      primary('创建客户端')+'</form>'+
-      '<div class="scroll-table"><table class="table table-sm"><thead><tr><th>客户端</th><th>回调地址</th><th>状态</th><th>操作</th></tr></thead><tbody>'+
-      rows.map(c=>'<tr><td>'+esc(c.name)+'<br><code>'+esc(c.id)+'</code></td><td>'+JSON.parse(c.redirects).map(esc).join('<br>')+'</td><td>'+(c.enabled?'启用':'停用')+'</td><td>'+
+      '<label>邮箱要求 <select class="select select-sm" name="require_email"><option value="0">可选</option><option value="1">必须</option></select></label>'+primary('创建客户端')+'</form>'+
+      '<div class="scroll-table"><table class="table table-sm"><thead><tr><th>客户端</th><th>回调地址</th><th>状态</th><th>邮箱</th><th>操作</th></tr></thead><tbody>'+
+      rows.map(c=>'<tr><td>'+esc(c.name)+'<br><code>'+esc(c.id)+'</code></td><td>'+JSON.parse(c.redirects).map(esc).join('<br>')+'</td><td>'+(c.enabled?'启用':'停用')+'</td><td>'+(c.require_email?'必须':'可选')+'</td><td>'+
+        formStart(base+'/oidc/email-policy')+hidden('client_id',c.id)+hidden('require_email',c.require_email?'0':'1')+confirmation+ghost(c.require_email?'改为可选':'改为必须')+'</form>'+
         formStart(base+'/oidc/toggle')+hidden('client_id',c.id)+hidden('enabled',c.enabled?'0':'1')+confirmation+ghost(c.enabled?'停用':'启用')+'</form>'+
         formStart(base+'/oidc/rotate')+hidden('client_id',c.id)+confirmation+ghost('轮换密钥')+'</form></td></tr>').join('')+'</tbody></table></div>');
   };
@@ -203,11 +208,17 @@ export function createOidc({db,get,set,session,readCookie,cookie,send,redirect,f
       if(!name||name.length>80)return error(res,'应用名称错误',400);
       if(client(id))return error(res,'此客户端已存在',409);
       const secret=rand();
-      db.prepare('INSERT INTO oidc_clients VALUES(?,?,?,?,1,?)').run(id,name,hash(secret),JSON.stringify([target]),now());
+      const policy=f.get('require_email')??'0';
+      if(!['0','1'].includes(policy))return error(res,'邮箱要求无效',400);
+      db.prepare('INSERT INTO oidc_clients(id,name,secret_digest,redirects,enabled,created,require_email) VALUES(?,?,?,?,1,?,?)').run(id,name,hash(secret),JSON.stringify([target]),now(),Number(policy));
       return secretPage(res,id,secret,base);
     }
     if(!client(id))return error(res,'客户端不存在',404);
     if(f.get('confirm')!=='yes')return error(res,'请明确确认此操作',400);
+    if(p===base+'/oidc/email-policy'&&['0','1'].includes(f.get('require_email'))){
+      db.exec('BEGIN IMMEDIATE');try{db.prepare('UPDATE oidc_clients SET require_email=? WHERE id=?').run(Number(f.get('require_email')),id);revoke(id);db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}
+      return redirect(res,base);
+    }
     if(p===base+'/oidc/toggle'&&['0','1'].includes(f.get('enabled'))){
       db.exec('BEGIN IMMEDIATE');try{db.prepare('UPDATE oidc_clients SET enabled=? WHERE id=?').run(Number(f.get('enabled')),id);revoke(id);db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}
       return redirect(res,base);
@@ -219,5 +230,5 @@ export function createOidc({db,get,set,session,readCookie,cookie,send,redirect,f
     }
     return error(res,'操作不存在',404);
   }
-  return {handle,panelFor,manage};
+  return {handle,panelFor,manage,requiresEmail};
 }
