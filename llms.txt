@@ -39,7 +39,13 @@
 - 验证已登录用户与其他邮箱的应用资源隔离、篡改/错误目标/过期/重复 state 拒绝。
 - 记录实际应用版本、issuer、回调 URL（不带 token/state 私密值）、结果；不在日志、Issue 或聊天中发布 token/私钥/真实验证码。
 
-## 标准 OIDC（v0.2.0）
+## 按应用要求绑定邮箱（v0.3.0）
+
+- 既有轻量接入默认仍要求已验证邮箱。管理员明确登记 Origin 为邮箱可选后，应用以 (issuer, sub) 识别用户；verifyIdentity / verifyBrowserIdentity 参数 requireEmail:false，此时返回 sub，已验证邮箱才会附带。不要把空邮箱或昵称当身份。旧签名验证默认不变。
+- OIDC 现有客户端升级后默认邮箱必须，新客户端默认可选，可在后台调整。微信登录在可选应用直接签发稳定 sub；email 未绑定时省略。绑定新邮箱保持 sub，已授权的两个账号不自动合并。
+- NewAPI 内置 OIDC 目前要求 email 非空；免邮箱走自定义 OAuth，并映射 sub。实际部署版本应按文档验收；现有 NewAPI 账号必须从原登录绑定，登录页不能仅凭同邮箱自动匹配。
+
+## 标准 OIDC
 - Discovery： https://oneauth.minapp.xin/.well-known/openid-configuration
 - 授权： /oidc/authorize（response_type=code，scope=openid profile email，state、nonce，精确 redirect_uri；可选 PKCE S256）
 - Token：POST /oidc/token（application/x-www-form-urlencoded，authorization_code；client_secret_basic 或 client_secret_post；原 redirect_uri；如使用 PKCE 则必须传 verifier）

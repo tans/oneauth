@@ -20,7 +20,7 @@ test('zero config, verification, signed handoff and persisted audit',async()=>{
  const close=async()=>{await new Promise(resolve=>A.server.close(resolve));A.db.close()};
  try{
   const home=await get('/');const homeText=await home.text();assert.equal(home.status,200);
-  assert.match(homeText,/data-theme="light"/);assert.match(homeText,/href="\/assets\/daisyui\.css"/);assert.match(homeText,/href="\/assets\/oneauth\.css"/);assert.match(homeText,/btn btn-primary/);assert.match(homeText,/v0\.2\.0/);
+  assert.match(homeText,/data-theme="light"/);assert.match(homeText,/href="\/assets\/daisyui\.css"/);assert.match(homeText,/href="\/assets\/oneauth\.css"/);assert.match(homeText,/btn btn-primary/);assert.match(homeText,/v0\.3\.0/);
   assert.match(home.headers.get('content-security-policy'),/style-src 'self'/);assert(!home.headers.get('content-security-policy').includes('unsafe-inline'));
   assert(!homeText.includes('<script'));assert(!homeText.includes('<style'));
   assert.match(homeText,/href="\/login"/);assert.match(homeText,/href="\/llms.txt"/);assert.match(homeText,/href="\/guide"/);
@@ -333,7 +333,7 @@ test('WeChat server handoff binds a verified email and preserves the original On
   assert.equal((await post('/auth/wechat/email/verify',{code:sent.at(-1).code},anonymous)).headers.get('location'),'/login?return_to=&wechat=expired');
 
   openId='wechat-new-user';
-  const newScan=await scanStart({});
+  const newScan=await scanStart({return_to:dest});
   const newFlow=take(await get(newScan.path,newScan.cookie),'oa_wechat');
   const freshEmail='new-wechat@example.test';
   assert.equal((await post('/auth/wechat/email/send',{email:'wrong-address@example.test'},newFlow)).status,200);
