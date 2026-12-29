@@ -1,6 +1,6 @@
 # OneAuth
 
-> 轻量统一邮箱身份认证。任意 HTTPS 应用均可接入，不需申请 client_id、client_secret，不是 OAuth/OIDC 实现。One 系列：OneAuth 身份、OnePay 支付；MIAO（未来 OneFile）为首个应用样板，目前名称和地址不变。
+> 轻量统一邮箱身份认证。轻量签名接入无需 client_id、client_secret；支持标准 OIDC 的应用可走独立授权码流程。One 系列：OneAuth 身份、OnePay 支付；MIAO（未来 OneFile）为首个应用样板，目前名称和地址不变。
 
 ## 服务
 - 生产 issuer: https://oneauth.minapp.xin
@@ -31,10 +31,20 @@
 - 仅允许 HTTPS 回调；localhost / 127.0.0.1 / ::1 的 HTTP 仅适合本地开发。
 - 公开公钥不是密钥秘密；绝不能请求或泄露认证中心私钥。禁止记录 token 查询参数，回调反代访问日志和分析系统需脱敏或关闭。回调页 Referrer-Policy: no-referrer，并立即清除 token；不要把 JWT 放入 localStorage 或长期会话。
 - 纯静态网站可用 Web Crypto 检查身份并展示 UI；受保护的发布/写入/管理功能必须在可信服务端验签。旧浏览器可能不支持 Ed25519。
-- 第三方应用可任意接入，但每次签发需用户确认目标网站；没有 client registration、OAuth 授权码、refresh token 或统一退出。应用本地退出不等于 OneAuth 全局退出。
+- 第三方应用可任意接入，但每次签发需用户确认目标网站；本节轻量接口不使用 OAuth 授权码、refresh token 或统一退出。应用本地退出不等于 OneAuth 全局退出。
 - 现有 MIAO 样板：匿名发布仍可用，邮箱身份分配独立稳定空间，旧作品链接不动。测试使用隔离邮箱/公钥与真实 OneAuth 本地 HTTP 流程；公网 SMTP、生产回调与持久化发布验收应单独完成。
 
 ## 供 Agent 验收
 - 验证无登录时能跳转、正确邮箱签发、第二站复用 OneAuth 会话。
 - 验证已登录用户与其他邮箱的应用资源隔离、篡改/错误目标/过期/重复 state 拒绝。
 - 记录实际应用版本、issuer、回调 URL（不带 token/state 私密值）、结果；不在日志、Issue 或聊天中发布 token/私钥/真实验证码。
+
+## 标准 OIDC（v0.2.0）
+- Discovery： https://oneauth.minapp.xin/.well-known/openid-configuration
+- 授权： /oidc/authorize（response_type=code，scope=openid profile email，state、nonce，精确 redirect_uri；可选 PKCE S256）
+- Token：POST /oidc/token（application/x-www-form-urlencoded，authorization_code；client_secret_basic 或 client_secret_post；原 redirect_uri；如使用 PKCE 则必须传 verifier）
+- UserInfo：GET/POST /oidc/userinfo，Authorization: Bearer <access_token>
+- OIDC JWKS： /oidc/jwks.json（RS256，独立于旧版 EdDSA JWKS）
+- 管理员配置 ONEAUTH_ADMIN_EMAILS，登录后到 /manage 登记 client_id、名称、精确回调地址和一次性展示的 client_secret；不要将密钥写入 Git 或前端。只用可信后端兑换授权码，校验 state、nonce、签名、iss、aud、exp；以 (issuer, sub) 绑定业务用户，不按邮箱猜测合并老账号。
+- NewAPI：在系统设置中启用 OIDC 或自定义 OAuth；粘贴 Discovery URL、Client ID、Secret 与原系统回调。已存在账号先登录原入口并绑定 OneAuth；验证原余额/API Key/权限后再考虑关闭旧登录。
+- 当前实现是保密客户端的 OIDC 授权码模式，不支持公开客户端、隐式流程、refresh token、动态注册、跨应用统一退出或完整协议认证。

@@ -20,7 +20,7 @@ test('zero config, verification, signed handoff and persisted audit',async()=>{
  const close=async()=>{await new Promise(resolve=>A.server.close(resolve));A.db.close()};
  try{
   const home=await get('/');const homeText=await home.text();assert.equal(home.status,200);
-  assert.match(homeText,/data-theme="light"/);assert.match(homeText,/href="\/assets\/daisyui\.css"/);assert.match(homeText,/href="\/assets\/oneauth\.css"/);assert.match(homeText,/btn btn-primary/);assert.match(homeText,/v0\.1\.11/);
+  assert.match(homeText,/data-theme="light"/);assert.match(homeText,/href="\/assets\/daisyui\.css"/);assert.match(homeText,/href="\/assets\/oneauth\.css"/);assert.match(homeText,/btn btn-primary/);assert.match(homeText,/v0\.2\.0/);
   assert.match(home.headers.get('content-security-policy'),/style-src 'self'/);assert(!home.headers.get('content-security-policy').includes('unsafe-inline'));
   assert(!homeText.includes('<script'));assert(!homeText.includes('<style'));
   assert.match(homeText,/href="\/login"/);assert.match(homeText,/href="\/llms.txt"/);assert.match(homeText,/href="\/guide"/);

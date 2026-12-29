@@ -6,6 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { sendMail } from './smtp.mjs';
 import { authorizeWechat, exchangeWechat, loadWechatCredentials } from './wechat.mjs';
+import {createOidc,internalDestination} from './oidc.mjs';
 import packageInfo from './package.json' with { type: 'json' };
 
 const revision = process.env.ONEAUTH_REVISION || '';
@@ -94,11 +95,12 @@ function integrationGuide(){
   const begin='const callback = new URL("/auth/callback", APP_ORIGIN);\ncallback.searchParams.set("state", state);\nconst login = new URL("/login", "'+issuer+'");\nlogin.searchParams.set("return_to", callback.href);\n// 在浏览器跳转至 login.href';
   const verifyExample='import { verifyIdentity } from "./verify.mjs";\nconst publicKey = await (await fetch("'+issuer+'/public-key.pem")).text();\nconst { email } = verifyIdentity(token, {\n  publicKey, issuer: "'+issuer+'",\n  callback: originalCallback\n});';
   return page('第三方接入指南',
-    '<p class="subtle">为你的网站提供统一邮箱登录，无需注册应用或配置 Client ID / Secret。</p>'+
+    '<p class="subtle">快速接入使用 OneAuth 轻量签名，不需要 Client ID / Secret；支持 OIDC 的应用可使用标准接入。</p>'+
     step('01','发起登录','<p>在应用内生成随机 state，短时保存并绑定浏览器会话。将包含 state 的 HTTPS 回调地址作为 <code>return_to</code>，编码后跳转。</p>'+code(begin))+
     step('02','接收回调','<p>用户完成登录并确认目标网站后，OneAuth 通过 GET 跳回你的应用，保留原有查询参数并追加 <code>token</code>。已有 OneAuth 会话可免重复邮箱验证码。</p>'+code('https://app.example.com/auth/callback?state=STATE&token=JWT'))+
     step('03','验证身份','<p>回调核对并消费 state，从可信 OneAuth 源获取公钥，使用 Ed25519 验签；同时检查 <code>iss</code>、<code>aud</code>（原始完整回调 URL，含 state、不含 token）、<code>iat</code>、<code>exp</code>（60 秒）。下面是服务端 Node.js 示例：</p>'+code(verifyExample)+'<p class="subtle">实际代码见 <a href="https://github.com/tans/oneauth/blob/main/verify.mjs" rel="noreferrer">verify.mjs</a>。纯静态网页可使用 <a href="https://github.com/tans/oneauth/blob/main/verify-browser.mjs" rel="noreferrer">浏览器示例</a> 验签用于界面展示，不用于保护业务数据。</p>')+
     step('04','建立自己的登录状态','<p>应用依据已验证的邮箱建立独立用户身份、业务权限和安全会话，随即重定向到不含 token 的页面。禁止把 token 写入日志、长期存储或第三方分析；回调页设置 no-referrer。OneAuth 只证明邮箱身份，不决定应用权限。</p>')+
+    panel('<h2 id="oidc">标准 OIDC 接入（NewAPI 等）</h2><p>管理员先在后台登记客户端和精确回调地址，保存 Client ID / Secret。应用端配置 <code>'+issuer+'/.well-known/openid-configuration</code>，使用授权码流程和 <code>openid profile email</code>。旧用户先登录原应用再绑定第三方身份，不自动合并账号。</p><p><a href="/.well-known/openid-configuration">OIDC Discovery</a> · <a href="/oidc/jwks.json">OIDC JWKS</a></p>')+
     panel('<h2>接入资源</h2><div class="resource-links"><a href="/public-key.pem">公钥 PEM</a><a href="/.well-known/jwks.json">JWKS</a><a href="/llms.txt">Agent 接入（llms.txt）</a><a href="https://github.com/tans/miao/blob/main/publisher/oneauth.mjs" rel="noreferrer">实际接入示例</a></div>'),
     {guide:true,kicker:''});
 }
@@ -114,9 +116,12 @@ async function form(req){if(!req.headers['content-type']?.startsWith('applicatio
 const cookie=(name,value,secure,age)=>name+'='+value+'; HttpOnly; SameSite=Lax; Path=/; Max-Age='+age+(secure?'; Secure':'');
 function readCookie(req,name){return (req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(name+'='))?.slice(name.length+1)||''}
 
-export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sendMail,initialAdminPassword=process.env.ONEAUTH_ADMIN_PASSWORD||'',wechat=null,wechatFetch=fetch}={}){
+export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sendMail,initialAdminPassword=process.env.ONEAUTH_ADMIN_PASSWORD||'',wechat=null,wechatFetch=fetch,adminEmails=process.env.ONEAUTH_ADMIN_EMAILS||''}={}){
   if(publicUrl){const u=new URL(publicUrl);if(u.origin!==publicUrl||!(u.protocol==='https:'||(u.protocol==='http:'&&loopback(u.hostname))))throw Error('PUBLIC_URL must be an HTTPS origin or loopback HTTP origin');}
   if(wechat&&!publicUrl)throw Error('微信扫码登录需要固定的 PUBLIC_URL');
+  const managedEmails=new Set(String(adminEmails).split(',').map(s=>s.trim().toLowerCase()).filter(Boolean));
+  if([...managedEmails].some(e=>!emailOK(e)))throw Error('ONEAUTH_ADMIN_EMAILS 必须为逗号分隔的有效邮箱');
+  const isManagedAdmin=user=>!!user&&managedEmails.has(user.email);
   if(dbPath!==':memory:'){mkdirSync(path.dirname(dbPath),{recursive:true,mode:0o700});}
   const db=new DatabaseSync(dbPath);
   if(dbPath!==':memory:')chmodSync(dbPath,0o600);
@@ -255,7 +260,7 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
       }catch{/* Ignore malformed historical data. */}
     }
     const menu='<details class="account-menu" id="account-menu"><summary class="btn btn-ghost" aria-label="账号设置" title="账号设置"><span aria-hidden="true">⚙︎</span></summary>'+
-      '<div class="account-options">'+formStart(settingsPath+'/start')+ghost('设置 / 重置密码')+'</form>'+
+      '<div class="account-options">'+(isManagedAdmin(user)?'<a class="btn btn-ghost" href="/manage">管理后台</a>':'')+formStart(settingsPath+'/start')+ghost('设置 / 重置密码')+'</form>'+
       (wechat?'<a class="btn btn-ghost" href="'+wechatSettings+'">微信登录设置</a>':'')+formStart('/logout')+ghost('退出登录')+'</form></div></details>';
     return page('我的应用',panel('<div class="account-row"><p class="identity">'+esc(user.email)+'</p>'+menu+'</div>'+
       (passwordUpdated?'<p class="account-status" role="status">密码已保存。</p>':'')+'<h2>最近授权的应用</h2>'+
@@ -372,7 +377,8 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
     }catch(err){db.exec('ROLLBACK');throw err;}
     wechatFlows.delete(pending.browser);
   }
-  const adminView=()=>{
+  const oidc=createOidc({db,get,set,session,readCookie,cookie,send,redirect,form,page,panel,formStart,field,primary,ghost,hidden,esc,audit,rate,loginURL,error});
+  const adminView=(base='/admin',managedUser=null)=>{
     const users=db.prepare('SELECT * FROM users ORDER BY last_login DESC LIMIT 200').all();
     const logs=db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT 200').all();
     const cfg=JSON.parse(get('smtp')||'{}');
@@ -381,7 +387,7 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
     const empty=(n)=>'<tr><td class="empty" colspan="'+n+'">暂无记录</td></tr>';
     const table=(title,head,rows)=>panel('<div class="panel-title"><h2>'+title+'</h2><small>最近 200 条</small></div><div class="scroll-table" tabindex="0" aria-label="'+title+'"><table class="table table-sm"><thead><tr>'+head.map(x=>'<th scope="col">'+x+'</th>').join('')+'</tr></thead><tbody>'+(rows||empty(head.length))+'</tbody></table></div>');
     const metrics='<div class="metrics">'+metric('用户',db.prepare('SELECT count(*) n FROM users').get().n)+metric('已签发',db.prepare("SELECT count(*) n FROM audit WHERE kind='issued'").get().n)+'</div>';
-    const smtp=panel('<h2>SMTP 设置</h2><p class="subtle">TLS 465 或 STARTTLS 587；口令留空保留原值。</p>'+formStart('/admin/smtp')+'<div class="smtp-fields">'+
+    const smtp=panel('<h2>SMTP 设置</h2><p class="subtle">TLS 465 或 STARTTLS 587；口令留空保留原值。</p>'+formStart(base+'/smtp')+'<div class="smtp-fields">'+
       field('主机','required name="host" value="'+esc(cfg.host)+'"')+
       field('端口','required name="port" value="'+esc(cfg.port||465)+'"')+
       field('账号','name="user" value="'+esc(cfg.user)+'"')+
@@ -390,14 +396,17 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
       '</div>'+primary('保存发信配置')+'</form>');
     const people=table('用户',['邮箱','最近登录'],users.map(u=>'<tr><td>'+esc(u.email)+'</td><td>'+time(u.last_login)+'</td></tr>').join(''));
     const auditTable=table('最近登录及签发',['邮箱','事件','目标','时间'],logs.map(l=>'<tr><td>'+esc(l.email)+'</td><td><span class="badge badge-sm badge-ghost">'+esc(l.kind)+'</span></td><td>'+esc(l.target)+'</td><td>'+time(l.at)+'</td></tr>').join(''));
-    return page('管理后台',metrics+'<div class="admin-grid">'+smtp+people+'</div>'+auditTable+panel('<h2>修改管理员密码</h2>'+formStart('/admin/password')+field('新密码（六位数字）','name="password" type="password" pattern="[0-9]{6}" minlength="6" maxlength="6" inputmode="numeric" required autocomplete="new-password"')+primary('保存密码')+'</form>')+formStart('/admin/logout')+ghost('退出管理后台')+'</form>',{wide:true,kicker:'服务管理'});
+    return page('管理后台',(managedUser?panel('<p class="identity">'+esc(managedUser.email)+'</p><p class="subtle">通过 OneAuth 管理员邮箱白名单授权。</p>'):'')+metrics+'<div class="admin-grid">'+smtp+people+'</div>'+oidc.panelFor(base)+auditTable+(base==='/admin'?panel('<h2>修改本机恢复密码</h2>'+formStart('/admin/password')+field('新密码（六位数字）','name="password" type="password" pattern="[0-9]{6}" minlength="6" maxlength="6" inputmode="numeric" required autocomplete="new-password"')+primary('保存密码')+'</form>')+formStart('/admin/logout')+ghost('退出管理后台')+'</form>':'<a class="btn btn-ghost" href="/">返回我的应用</a>'+formStart('/logout')+ghost('退出登录')+'</form>'),{wide:true,kicker:'服务管理'});
   };
   const server=http.createServer(async(req,res)=>{
     try {
       const issuer=publicUrl||'http://'+req.headers.host;
       const url=new URL(req.url,issuer),p=url.pathname,secure=issuer.startsWith('https:');
+      // Protocol token/userinfo calls authenticate with client secret or bearer, never browser cookies.
+      if(req.method==='POST'&&(p==='/oidc/token'||p==='/oidc/userinfo'))return await oidc.handle(req,res,url,issuer,secure);
       // Cross-site requests cannot initiate credentials, OTP operations, or sign-in handoffs.
       if(req.method==='POST'&&req.headers.origin!==issuer)return error(res,'请求来源不匹配',403);
+      if(p==='/.well-known/openid-configuration'||p.startsWith('/oidc/'))return await oidc.handle(req,res,url,issuer,secure);
       if(req.method==='GET'){
         if(Object.hasOwn(assets,p))return send(res,200,assets[p],'text/css; charset=utf-8');
         if(appIcons.has(p))return send(res,200,appIcons.get(p),'image/png');
@@ -434,9 +443,17 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
           const target=safeTarget(url.searchParams.get('return_to')||''),s=session(req,'user');
           const code=url.searchParams.get('wechat'),notice=wechat&&Object.hasOwn(wechatNotices,code)?wechatNotices[code]:'';
           if(url.searchParams.get('mode')==='otp')return send(res,200,loginView(target,'otp',s?.email||'',notice));
+          if(s&&internalDestination(target,issuer))return redirect(res,internalDestination(target,issuer));
           if(s&&!target)return send(res,200,historyView(s),'text/html; charset=utf-8',{'Content-Security-Policy':scriptPolicy});
           if(s)return send(res,200,page('已登录',panel('<div><small>当前邮箱</small><p class="identity">'+esc(s.email)+'</p></div>'+(target?'<div class="confirm-box">将向 <strong>'+esc(new URL(target).host)+'</strong> 分享已验证的邮箱身份。</div>'+formStart('/issue')+hidden('return_to',target)+primary('确认并继续')+'</form>':'<p class="subtle">已建立 OneAuth 会话。</p>')+formStart('/logout')+ghost('退出')+'</form>')));
           return send(res,200,loginView(target,'password','',notice));
+        }
+        if(p==='/manage'){
+          if(!managedEmails.size)return error(res,'邮箱管理员未配置',403);
+          const user=session(req,'user');
+          if(!user)return redirect(res,loginURL(issuer+'/manage'));
+          if(!isManagedAdmin(user))return error(res,'没有管理员权限',403);
+          return send(res,200,adminView('/manage',user));
         }
         if(p==='/admin'){
           if(session(req,'admin'))return send(res,200,adminView());
@@ -544,6 +561,7 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
       }
       if(p==='/issue'){
         const s=session(req,'user'),t=target();if(!s)return error(res,'请先登录',401);if(!t)return error(res,'缺少目标网站');
+        if(internalDestination(t,issuer))return error(res,'内部授权必须使用对应流程',400);
         if(!rate('issue:'+s.email,100,600))return error(res,'签发过于频繁',429);
         const token=mint(s.email,t,issuer);audit(s.email,'issued',new URL(t).origin);
         const destination=new URL(t);destination.searchParams.set('token',token);
@@ -565,11 +583,16 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
         set('admin_password',passwordHash(password));db.prepare("DELETE FROM sessions WHERE role='admin'").run();
         return redirect(res,'/admin',{'Set-Cookie':cookie('oa_admin',createSession('admin','admin'),secure,43200)});
       }
-      if(p==='/admin/smtp'){
-        if(!session(req,'admin'))return error(res,'请先登录管理后台',401);
+      if(p.startsWith('/admin/oidc/')||p.startsWith('/manage/oidc/')){
+        const base=p.startsWith('/manage/')?'/manage':'/admin';
+        if(base==='/manage'?!isManagedAdmin(session(req,'user')):!session(req,'admin'))return error(res,'没有管理员权限',403);
+        return oidc.manage(req,res,p,f,base);
+      }
+      if(p==='/admin/smtp'||p==='/manage/smtp'){
+        if(p==='/manage/smtp'?!isManagedAdmin(session(req,'user')):!session(req,'admin'))return error(res,'请先登录管理后台',401);
         const old=JSON.parse(get('smtp')||'{}'),host=(f.get('host')||'').trim(),port=Number(f.get('port')),from=emailOK(f.get('from'))?f.get('from'):'';
         if(!/^[a-z0-9.-]+$/i.test(host)||![465,587].includes(port)||!from)return error(res,'SMTP 配置错误');
-        set('smtp',JSON.stringify({host,port,from,user:f.get('user')||'',password:f.get('password')||old.password||''}));return redirect(res,'/admin');
+        set('smtp',JSON.stringify({host,port,from,user:f.get('user')||'',password:f.get('password')||old.password||''}));return redirect(res,p==='/manage/smtp'?'/manage':'/admin');
       }
       return error(res,'页面不存在',404);
     } catch(e){return error(res,'请求无法处理',400)}
