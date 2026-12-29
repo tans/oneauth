@@ -1,6 +1,6 @@
 # OneAuth
 
-一个邮箱登录中心，任何网站都能独立验签，不申请 client ID 或 secret。不实现完整 OAuth/OIDC。产品方案见 [docs/PRODUCT.md](docs/PRODUCT.md)。
+统一登录中心支持两种接入：旧版轻量邮箱签名（不需 Client ID / Secret）以及标准 OIDC 授权码模式（登记客户端，供 NewAPI 等标准应用使用）。产品方案见 [docs/PRODUCT.md](docs/PRODUCT.md)。
 
 ## 启动
 
@@ -74,7 +74,13 @@ const {email} = await verifyBrowserIdentity(token, {publicKey, issuer, callback:
 // 仅设置界面登录状态，不保存原始 token；业务授权必须由可信服务器执行。
 ```
 
-回调页应设置 Referrer-Policy: no-referrer，第一时间移除 token 查询参数（在加载第三方资源前），代理/访问日志需要排除或脱敏 token。GET URL 仍可能被记录，不保存原始令牌。静态网页必须有可信服务器才能保护数据、创建可信会话或执行有权限的操作。签名不加密；接收网站可看到邮箱。当前不存签发令牌的一次性消费记录，60 秒内同一目标可能重放。以后独立迭代防重放和密钥轮换。不要将其当成 OAuth/OIDC 兼容产品。
+回调页应设置 Referrer-Policy: no-referrer，第一时间移除 token 查询参数（在加载第三方资源前），代理/访问日志需要排除或脱敏 token。GET URL 仍可能被记录，不保存原始令牌。静态网页必须有可信服务器才能保护数据、创建可信会话或执行有权限的操作。签名不加密；接收网站可看到邮箱。当前不存签发令牌的一次性消费记录，60 秒内同一目标可能重放。以后独立迭代防重放和密钥轮换。此轻量签名接口不等同于 OAuth/OIDC；需要标准协议的应用请使用下方独立 OIDC 接口。
+
+## 标准 OIDC 与管理员邮箱配置（v0.2.0）
+
+通过部署环境变量 `ONEAUTH_ADMIN_EMAILS`（逗号分隔）指定管理员的正常 OneAuth 已验证邮箱，不在代码中写死。配置以后该账号登录 OneAuth，在齿轮菜单进入 `/manage`，可管理 OIDC 客户端、SMTP、用户和授权记录。未配置时公网管理入口关闭；`/admin` 继续作为服务器回环恢复入口，原有密码和数据不变。
+
+支持登记保密客户端、精确 HTTPS 回调、授权码一次性兑换、可选 PKCE S256、RS256 ID Token、公钥发现及 UserInfo；现有 Ed25519 签名、公钥和应用身份均不变。详见 [OIDC 接入与 NewAPI 配置](docs/OIDC.md)。
 
 ## 部署
 
@@ -92,7 +98,7 @@ HOST=0.0.0.0 PORT=3000 PUBLIC_URL=https://auth.example.com DB_PATH=/data/oneauth
 
 [生产站点](https://oneauth.minapp.xin) 的页脚显示 `package.json` 中的版本和当前部署的 Git 提交。将指针悬停在短提交号上可以看到完整 SHA。
 
-生产管理后台 `/admin` 仅接受服务器回环访问。拥有者可通过 SSH 在服务器本机操作后台，使用 `curl --resolve oneauth.minapp.xin:443:127.0.0.1 https://oneauth.minapp.xin/admin` 核对入口。首次对外启用邮件登录前，请修改默认管理员密码并配置 SMTP。
+生产本机恢复后台 `/admin` 仅接受服务器回环访问。拥有者可通过 SSH 在服务器本机操作后台，使用 `curl --resolve oneauth.minapp.xin:443:127.0.0.1 https://oneauth.minapp.xin/admin` 核对入口。首次对外启用邮件登录前，请修改默认管理员密码并配置 SMTP。
 
 推送到 `tans/oneauth` 的 `main` 后，GitHub 会调用 `/hooks/oneauth`。服务器在 `/data/hook/oneauth` 校验签名并排队，由 systemd 拉取 GitHub 上最新的 `main`，检查健康接口和页脚后确认部署。新版本启动失败时自动切回上一版。发布目录位于 `/data/oneauth/releases`，生产 SQLite 数据位于 `/data/oneauth/state`。
 

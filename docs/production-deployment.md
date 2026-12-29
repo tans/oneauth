@@ -64,7 +64,7 @@ sudo systemctl start miao-deploy.service
 ## 登录链路、管理与数据
 
 - MIAO 通过 OneAuth 发起登录，回调路径为 `/auth/oneauth/callback`。MIAO 从固定的 [OneAuth PEM 地址](https://oneauth.minapp.xin/public-key.pem) 取公钥并验证回调。核对 HTTPS、应用授权页和回跳后的个人空间。回跳后的地址应去掉 `token`。在实际 MIAO vhost 及监控中禁记或脱敏回调查询参数，使用合成标记验证日志行为。
-- OneAuth 生产后台 `/admin` 限服务器回环访问。后台维护 SMTP 与管理员密码。首次启用时更改初始管理员密码。OneAuth 和 MIAO 的 Hook 密钥通过 systemd 加载，运维记录只应包含路径、状态和提交号等非凭据数据。
+- OneAuth 生产本机恢复后台 `/admin` 限服务器回环访问。v0.2.0 可在 systemd 服务配置 `ONEAUTH_ADMIN_EMAILS`，经普通 OneAuth 登录后访问 `/manage` 管理 SMTP、用户、OIDC 客户端与审计。参见 [OIDC 接入](OIDC.md)。不要解除原 /admin 反代限制。首次启用时更改初始管理员密码。OneAuth 和 MIAO 的 Hook 密钥通过 systemd 加载，运维记录只应包含路径、状态和提交号等非凭据数据。
 - OneAuth SQLite 备份包含签名私钥、SMTP 配置和用户数据。在线备份用 SQLite 的一致性备份功能。恢复到隔离环境后对比公钥指纹并验证样本登录。
 - MIAO 备份包括 `.v2/catalog.json` 和 `.v2/objects/`，并与持久配置一起保护。使用一致性快照或在维护窗口暂停写入后备份，确保 catalog 与对象来自同一时间点。恢复时使用隔离目录和端口，核对同邮箱的空间绑定、公开链接和对象内容，再决定是否恢复生产。
 - 联调时用已授权测试邮箱和合成文件，分别记录测试环境、版本、HTTP 状态和是否实际收到验证码。部署健康检查覆盖服务启动与版本，真实邮件、登录和发布另外验收。
