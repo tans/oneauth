@@ -536,7 +536,12 @@ export function createApp({dbPath='data/oneauth.sqlite',publicUrl='',deliver=sen
           const notice=url.searchParams.get('wechat');
           return sendWechatSettings(req,res,user,200,Object.hasOwn(wechatNotices,notice)?wechatNotices[notice]:'');
         }
-        if(p==='/guide')return send(res,200,integrationGuide());
+        if(p==='/guide'){
+          // Only the public integration guide is tracked; authentication, callbacks and account pages stay untouched.
+          if(url.search)return send(res,200,integrationGuide());
+          const tracker='<script defer src="https://umami.minapp.xin/script.js" data-website-id="0d4680c5-cec5-50ae-be64-175267497eca" data-domains="oneauth.minapp.xin" data-exclude-search="true" data-exclude-hash="true" data-do-not-track="true" data-performance="false" data-errors="false"></script>';
+          return send(res,200,integrationGuide().replace('</head>',tracker+'</head>'),'text/html; charset=utf-8',{'Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; script-src https://umami.minapp.xin; connect-src https://umami.minapp.xin; style-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https: http://localhost:* http://127.0.0.1:* http://[::1]:*"});
+        }
         if(p==='/login'){
           const target=safeTarget(url.searchParams.get('return_to')||''),s=session(req,'user');
           const code=url.searchParams.get('wechat'),notice=wechat&&Object.hasOwn(wechatNotices,code)?wechatNotices[code]:'';
